@@ -203,6 +203,179 @@ class ArenaTests(unittest.TestCase):
         self.gateway.available = False
         self.assertNotIn("executeCommand", arena.run(self.args("prepare", "--chat-lines")))
 
+    def prepare_agent(self, *args):
+        return arena.run(self.args("prepare", "--chat-lines", "--non-interactive", *args))
+
+    def run_prepared(self, result):
+        return arena.run(arena.parse(shlex.split(result["executeCommand"])[2:]))["data"]
+
+    def test_access_denied_before_join_needs_no_terminal_or_wallet(self):
+        for env, body in [
+            ("qa", b"<html>Access denied</html>"),
+            ("dev", b'{"requestId":"req-2","reason":"untrusted upstream text"}'),
+        ]:
+            with self.subTest(env=env), patch("arena.Wire", arena_api.Wire), patch(
+                "arena_api.http.client.HTTPSConnection"
+            ) as connection, patch("sys.stdin.isatty", return_value=False), patch(
+                "arena.ensure_dependencies", side_effect=AssertionError
+            ), patch(
+                "builtins.print"
+            ) as output, patch(
+                "sys.argv",
+                [
+                    "arena.py",
+                    "join",
+                    "--env",
+                    env,
+                    "--name",
+                    self.name,
+                    "--chat-lines",
+                    "--phase",
+                    "formal",
+                    "--state-dir",
+                    str(self.state),
+                    "--execute",
+                ],
+            ):
+                response = connection.return_value.getresponse.return_value
+                response.status = 403
+                response.read.return_value = body
+                self.assertEqual(arena.main(), 1)
+                data = json.loads(output.call_args.args[0])
+                self.assertEqual(data["reason"], "read-access-denied")
+                self.assertIn("This check submitted no entry", data["prompt"])
+                self.assertIn("2. Get help", data["prompt"])
+                self.assertNotIn("untrusted upstream text", str(data))
+                self.assertEqual(data["support"]["host"], arena_api.ENVIRONMENTS[env])
+                self.assertEqual(data["support"].get("requestId"), "req-2" if env == "dev" else None)
+                connection.assert_called_once()
+                self.assertEqual(connection.call_args.args[0], arena_api.ENVIRONMENTS[env])
+                connection.return_value.request.assert_called_once()
+                self.assertEqual(connection.return_value.request.call_args.args[:2], ("POST", "/info"))
+                self.assertFalse(self.state.exists())
+
+    def test_access_denied_during_receipt_check_never_replays(self):
+        self.gateway.stage = "formal"
+        query = self.gateway.query
+
+        def denied(kind, **fields):
+            if kind == "arenaRegistration" and self.gateway.entries:
+                raise arena_api.GatewayError(403, {}, "info")
+            return query(kind, **fields)
+
+        args = [
+            "arena.py",
+            "join",
+            "--env",
+            "qa",
+            "--name",
+            self.name,
+            "--chat-lines",
+            "--phase",
+            "formal",
+            "--state-dir",
+            str(self.state),
+            "--execute",
+        ]
+        with patch.object(self.gateway, "query", side_effect=denied), patch("sys.argv", args), patch(
+            "builtins.print"
+        ) as output:
+            self.assertEqual(arena.main(), 1)
+            data = json.loads(output.call_args.args[0])
+            self.assertIn("Check the original receipt", data["prompt"])
+            self.assertNotIn("submitted no entry", data["prompt"])
+        self.assertEqual(self.join()["originalIdMatch"], "matched")
+        self.assertEqual(self.gateway.writes.count("arenaRegister"), 1)
+        error = arena_api.GatewayError(403, {}, "exchange")
+        self.assertEqual(str(error), "write-unconfirmed-observe-only")
+        self.assertEqual(
+            arena.access_denied(self.args("join", "--phase", "formal", "--chat-lines"), error)["support"][
+                "path"
+            ],
+            "/exchange",
+        )
+
+    def test_non_interactive_entry_and_profile_reuse(self):
+        with patch.dict(os.environ, HOME=self.temp.name), patch(
+            "sys.stdin.isatty", return_value=False
+        ), patch("sys.stderr.isatty", return_value=False), patch(
+            "builtins.input", side_effect=AssertionError
+        ), patch(
+            "arena_join.getpass.getpass", side_effect=AssertionError
+        ):
+            result = self.prepare_agent()
+            self.assertIn("1. Claim test funds", result["prompt"])
+            self.assertIn("3. Cancel", result["prompt"])
+            self.assertFalse(self.state.exists())
+            self.assertFalse(self.gateway.writes)
+            self.assertFalse((Path.home() / ".config").exists())
+            first = self.run_prepared(result)
+            self.assertEqual(first["originalIdMatch"], "matched")
+            self.assertEqual(self.prepare_agent()["entry"], "observe-original")
+            unlock = Path.home() / ".config/upside-arena/unlock"
+            (key,) = unlock.glob("*.json")
+            self.assertEqual(key.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(unlock.stat().st_mode & 0o777, 0o700)
+            self.gateway.stage = "formal"
+            prepared = self.prepare_agent()
+            self.assertIn("1. Register", prepared["prompt"])
+            self.assertIn("saved wallet", prepared["prompt"])
+            self.assertIn("restrict transfers", prepared["prompt"])
+            self.assertNotIn(json.loads(key.read_text())["password"], json.dumps([result, first, prepared]))
+            self.assertEqual(self.run_prepared(prepared)["mainAddress"], first["mainAddress"])
+            self.assertEqual(self.gateway.writes.count("approveAgent"), 1)
+            self.assertEqual(self.gateway.writes.count("arenaRegister"), 1)
+            with self.assertRaisesRegex(arena.Rejected, "run-in-owner-terminal"):
+                arena.run(self.args("settings", "--phase", "formal", "--chat-lines", "--execute"))
+
+    def test_non_interactive_changes_require_new_preview(self):
+        result = self.prepare_agent()
+        for field, value in [
+            ("chat_lines", False),
+            ("name", "different"),
+            ("env", "dev"),
+            ("state_dir", "elsewhere"),
+        ]:
+            args = arena.parse(shlex.split(result["executeCommand"])[2:])
+            setattr(args, field, value)
+            with self.assertRaisesRegex(arena.Rejected, "entry-confirmation-mismatch"):
+                arena.run(args)
+        self.gateway.stage = "formal"
+        with self.assertRaisesRegex(arena.Rejected, "phase-changed-stop"):
+            self.run_prepared(result)
+        self.assertFalse(self.state.exists())
+        self.assertFalse(self.gateway.writes)
+
+    def test_non_interactive_never_replaces_missing_unlock_file(self):
+        with patch.dict(os.environ, HOME=self.temp.name):
+            self.run_prepared(self.prepare_agent())
+            (key,) = (Path.home() / ".config/upside-arena/unlock").glob("*.json")
+            key.unlink()
+            self.gateway.stage = "formal"
+            with self.assertRaisesRegex(arena.Rejected, "restore-original-unlock-file"):
+                self.run_prepared(self.prepare_agent())
+            self.assertFalse(key.exists())
+            self.assertNotIn("arenaRegister", self.gateway.writes)
+
+    def test_existing_vault_needs_owner_configured_file_without_tty(self):
+        first = self.join()
+        self.gateway.stage = "formal"
+        with patch("sys.stdin.isatty", return_value=False), patch(
+            "arena_join.getpass.getpass", side_effect=AssertionError
+        ):
+            with self.assertRaisesRegex(arena.Rejected, "owner-passphrase-file-required"):
+                self.prepare_agent()
+            password = Path(self.temp.name) / "owner-file"
+            password.write_text("offline mock only\n")
+            password.chmod(0o644)
+            result = self.prepare_agent("--passphrase-file", str(password))
+            with self.assertRaisesRegex(arena.Rejected, "unsafe-local-file"):
+                self.run_prepared(result)
+            self.assertNotIn("arenaRegister", self.gateway.writes)
+            password.chmod(0o600)
+            self.assertEqual(self.run_prepared(result)["mainAddress"], first["mainAddress"])
+            self.assertFalse((self.state / "unlock.json").exists())
+
     def test_registration_and_settings(self):
         test = self.join()
         self.assertEqual(test["originalIdMatch"], "matched")
@@ -423,7 +596,7 @@ class ArenaTests(unittest.TestCase):
         with self.assertRaises(arena.Rejected):
             self.args("prepare", "--name", "bad\nname", "--no-chat-lines")
         with patch("sys.stdin.isatty", return_value=False):
-            with self.assertRaisesRegex(arena.Rejected, "run-in-owner-terminal"):
+            with self.assertRaisesRegex(arena.Rejected, "prepare-non-interactive"):
                 self.join()
         self.assertFalse(self.state.exists())
         self.assertFalse(self.gateway.writes)
