@@ -26,7 +26,7 @@ Each `SKILL.md` is written to be **self-loading**: when its frontmatter matches,
 
 ## Arena
 
-For Arena requests use [upside-arena](skills/upside-arena/SKILL.md) directly. Start with `python3 skills/upside-arena/scripts/arena.py phase`. Dev is the public target. Use QA only for explicit internal tests. Never substitute regular onboarding or a demo order.
+For Arena requests use [upside-arena](skills/upside-arena/SKILL.md) directly. Start with `python3 skills/upside-arena/scripts/arena.py phase`. Arena runs on Dev only. Trade for a registered profile with the launcher's `order` and `cancel` commands. Never substitute regular onboarding or a demo order.
 
 ## Preferred tool patterns
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Upside Arena. Public views and offline planning use only the standard library."""
+"""Upside Arena on Dev. Public views and offline planning use only the standard library."""
 import argparse
 import json
 import os
@@ -50,6 +50,7 @@ ACCOUNT = {"receipt", "hp", "score", "card"}
 PHASED = ACCOUNT | {"board", "roster", "chat", "events"}
 BOARDS = ("pnl", "survival", "kills", "efficiency")
 PHASES = ("test", "formal")
+TRADING = ("book", "orders", "fills", "order", "cancel")
 
 
 def parse(argv):
@@ -66,17 +67,13 @@ def parse(argv):
         "join",
         "observe",
         "settings",
+        *TRADING,
     ]:
         p = commands.add_parser(command, allow_abbrev=False)
         write = command in ("join", "settings")
-        p.add_argument(
-            "--env",
-            choices=["dev", "qa"],
-            default="dev",
-            required=write or command == "renew",
-            help="Dev for public use. QA only for internal testing.",
-        )
-        if command in ACCOUNT | {"binding", "identity", "join", "prepare", "reactions"}:
+        signed = command in ("renew", "order", "cancel")
+        p.add_argument("--env", choices=list(ENVIRONMENTS), default="dev", help="Arena runs on Dev.")
+        if command in ACCOUNT | {"binding", "identity", "join", "prepare", "reactions", "orders", "fills"}:
             p.add_argument(
                 "--address",
                 required=command in ACCOUNT or command in ("identity", "binding"),
@@ -100,7 +97,7 @@ def parse(argv):
             )
         if command in ("binding", "receipt"):
             p.add_argument("--agent-address", help="Exact public API wallet address to verify")
-        if write or command == "renew":
+        if write or signed:
             p.add_argument("--confirm", help="Reviewed options checksum from the preview")
         if command == "result":
             p.add_argument("--point", choices=[7, 14, 21, 30], type=int, required=True)
@@ -109,14 +106,35 @@ def parse(argv):
             p.add_argument("--scene", choices=SCENES, help="Filter published lines by scene")
         if command in ("chat", "events", "reactions"):
             p.add_argument("--after", help="Last cursor returned by this feed in the same phase")
-        if command in ("join", "settings", "observe", "prepare", "reactions", "renew"):
-            p.add_argument("--name", required=command not in ("prepare", "reactions"))
+        if command in ("join", "settings", "observe", "prepare", "reactions", "renew", *TRADING[1:]):
+            p.add_argument("--name", required=command not in ("prepare", "reactions", "orders", "fills"))
             p.add_argument("--state-dir")
+        if command in TRADING:
+            p.add_argument(
+                "--contract",
+                required=command in ("book", "order", "cancel"),
+                help="Pair name such as BTC-USDC, its base symbol or its contract ID",
+            )
+        if command == "book":
+            p.add_argument("--depth", type=int, choices=range(1, 21), default=5, metavar="1-20")
+        if command == "fills":
+            p.add_argument("--limit", type=int, choices=range(1, 101), default=50, metavar="1-100")
+        if command == "order":
+            p.add_argument("--side", choices=["buy", "sell"], required=True)
+            p.add_argument("--price", required=True, help="Displayed limit price, for example 45000.5")
+            p.add_argument("--size", required=True, help="Displayed quantity, for example 0.01")
+            p.add_argument("--tif", choices=["gtc", "ioc", "alo"], default="gtc")
+            p.add_argument("--reduce-only", action="store_true")
+        if command in ("order", "cancel"):
+            p.add_argument("--cloid", help="Client order ID from the preview")
+            p.add_argument("--wallet-command", help="Absolute path of the approved wallet adapter")
+        if command == "cancel":
+            p.add_argument("--order-id", help="Exchange order ID, instead of --cloid")
         if write or command == "prepare":
             p.add_argument("--chat-lines", action=argparse.BooleanOptionalAction, required=write)
-        if write or command == "renew":
+        if write or signed:
             p.add_argument("--execute", action="store_true", help="Submit the approved action")
-        if write or command in ("prepare", "renew"):
+        if write or signed or command == "prepare":
             p.add_argument(
                 "--passphrase-file", help="Owner-only local file for an existing or imported wallet"
             )
@@ -135,7 +153,17 @@ def parse(argv):
         )
     if a.command in ("binding", "receipt") and a.agent_address:
         a.agent_address = protocol._address(a.agent_address)
-    if a.command in ("settings", "renew") and a.passphrase_file:
+    if a.command in ("order", "cancel"):
+        order_id = getattr(a, "order_id", None)
+        need(a.command == "order" or (a.cloid is None) != (order_id is None), "one-order-reference-required")
+        for value in (a.cloid, order_id):
+            need(
+                value is None
+                or (re.fullmatch("[1-9][0-9]{0,18}", value) and int(value) <= protocol.I64_MAX),
+                "invalid-order-reference",
+            )
+        need(not a.wallet_command or Path(a.wallet_command).is_absolute(), "absolute-adapter-required")
+    if a.command in ("settings", "renew", "order", "cancel") and a.passphrase_file:
         a.passphrase_file = str(Path(a.passphrase_file).expanduser().absolute())
     if getattr(a, "name", None) is not None:
         need(
@@ -435,9 +463,8 @@ def prepare(a, wire, phase, ctx):
     extra += ["--agent-minutes", str(a.agent_minutes)]
     extra += ["--confirm", join_confirmation(a, phase["stage"])]
     action = "Claim test funds" if phase["stage"] == "test" else "Register"
-    environment = "QA (internal)" if a.env == "qa" else "Dev"
     lines = [
-        f"{environment} · {'Public name' if phase['stage'] == 'formal' else 'Profile'} {a.name} · CHAT LOG {'on' if a.chat_lines else 'off'}",
+        f"Dev · {'Public name' if phase['stage'] == 'formal' else 'Profile'} {a.name} · CHAT LOG {'on' if a.chat_lines else 'off'}",
         f"Wallet: {wallet}"
         + (" · unlocks under this OS account" if not a.wallet_command and not a.passphrase_file else ""),
         f"Includes account setup, MD1 and {a.agent_minutes}-minute agent trading access if needed.",
@@ -460,7 +487,7 @@ def prepare(a, wire, phase, ctx):
 def run(a):
     ctx = {
         "environment": a.env,
-        "audience": "internal-test" if a.env == "qa" else "public",
+        "audience": "public",
         "origin": "https://" + ENVIRONMENTS[a.env],
         "campaignId": CAMPAIGN,
         "chainId": CHAIN,
@@ -513,6 +540,21 @@ def run(a):
         return dict(ctx, data=renew(a, wire))
     if a.command == "prepare":
         return prepare(a, wire, phase, ctx)
+    if a.command in TRADING:
+        import arena_trade
+
+        if a.command in ("order", "cancel"):
+            # Results are published after the campaign. Only cancellations remain useful.
+            need(
+                a.command == "cancel"
+                or (phase.get("stage") in PHASES and phase.get("view", {}).get("dataState") == "ready"),
+                "inactive-phase",
+            )
+            if a.execute:
+                need(a.confirm, "trade-preview-required")
+                need(os.name == "posix", "posix-required")
+                ensure_dependencies()
+        return dict(ctx, data=arena_trade.run(a, wire))
     if write:
         need(a.phase == phase.get("stage"), "phase-changed-stop")
         need(phase.get("view", {}).get("dataState") == "ready", "wait-for-current-view")
@@ -529,7 +571,6 @@ def run(a):
 
 def access_denied(a, exc):
     """A 403 alone cannot identify the access policy or the result of a prior write."""
-    env = a.env.upper() if a.env == "qa" else "Dev"
     details = {
         "environment": a.env,
         "host": ENVIRONMENTS[a.env],
@@ -542,15 +583,16 @@ def access_denied(a, exc):
         details["requestId"] = request_id
     if a.command in ("phase", "prepare") or (a.command in ("join", "settings") and exc.initial_read):
         note = "This check submitted no entry."
+    elif a.command in ("order", "cancel") and exc.route == "exchange":
+        note = "Read orders and fills when access returns. Do not resubmit."
     elif a.command in ("join", "settings", "observe") or exc.route == "exchange":
         note = "Check the original receipt when access returns. Do not resubmit."
     else:
         note = "Try the same read after access is restored."
-    contact = "the internal QA team" if a.env == "qa" else "UpsideMAX support"
     return {
-        "prompt": f"{env} access denied (HTTP 403). {note}\n"
+        "prompt": f"Dev access denied (HTTP 403). {note}\n"
         "1. Check access again   2. Get help   3. Stop",
-        "next": f"Ask {contact} to verify access for this runtime. Retry only the phase check on request.",
+        "next": "Ask UpsideMAX support to verify access for this runtime. Retry only the phase check on request.",
         "support": details,
     }
 
@@ -615,6 +657,21 @@ def main():
             error["next"] = "Check the original agent with binding. Do not replay or replace the approval."
         elif reason in ("renew-preview-required", "renewal-confirmation-mismatch"):
             error["next"] = "Preview renew again and obtain approval of the exact duration and address."
+        elif (
+            a
+            and a.command in ("order", "cancel")
+            and getattr(a, "execute", False)
+            and reason
+            in (
+                "order-already-sent-reconcile",
+                "write-unconfirmed-observe-only",
+                "transport-unavailable",
+                "operation-incomplete",
+            )
+        ):
+            error["next"] = (
+                "The outcome is unknown. Read orders and fills for this profile before deciding. Never resend the same client order ID."
+            )
         elif reason == "transport-unavailable":
             error["next"] = (
                 "Retry a read once on the same host. For an attempted write, check its original receipt or binding first. Never replay an uncertain write."
@@ -623,6 +680,25 @@ def main():
             error["next"] = "Wait retryAfterMs, then rerun the original join command with the same profile."
         elif reason == "read-rate-limited":
             error["next"] = "Respect retryAfterMs. Retry the read or observe any pending entry."
+        elif reason in ("trade-preview-required", "trade-confirmation-mismatch"):
+            error["next"] = (
+                "Preview the same order or cancellation again and run its executeCommand unchanged."
+            )
+        elif reason in ("trade-rejected", "trade-rate-limited"):
+            error["next"] = (
+                "The gateway refused this request and nothing was placed. Fix the reported cause or wait retryAfterMs, then preview again."
+            )
+        elif reason in (
+            "invalid-price-step",
+            "invalid-size-step",
+            "below-minimum-notional",
+            "size-above-market-limit",
+        ):
+            error["next"] = (
+                "Run book for this pair and use its priceStep, sizeStep and limits. Never round silently."
+            )
+        elif reason in ("market-not-found", "market-ambiguous"):
+            error["next"] = "Run markets and pass one exact pair name or contract ID."
         elif reason in ("agent-expired-review-required", "agent-unbound-review-required"):
             error["next"] = (
                 "Check binding for the saved agent. For a confirmed expired arena-client slot, preview renew and request explicit approval."

@@ -1,4 +1,4 @@
 interface:
   display_name: "Upside Arena"
-  short_description: "Join or follow Upside Arena on QA and Dev"
+  short_description: "Join, trade in or follow Upside Arena on Dev"
   default_prompt: "Use $upside-arena to check the current Arena stage on Dev."

@@ -1,6 +1,6 @@
 {
   "name": "upside-agent-skills",
-  "description": "AI skills for UpsideMAX: a one-command guided test drive to experience the product, plus register, balance checks, place/cancel orders, WebSocket streams, agent delegation and Upside Arena entry and standings on Dev.",
+  "description": "AI skills for UpsideMAX: a one-command guided test drive to experience the product, plus register, balance checks, place/cancel orders, WebSocket streams, agent delegation and Upside Arena entry, agent trading and standings on Dev.",
   "author": {
     "name": "UpsideMAX Skills contributors"
   },

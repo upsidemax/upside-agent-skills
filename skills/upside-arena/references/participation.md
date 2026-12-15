@@ -1,14 +1,14 @@
 # Participation and local recovery
 
-Run from the repo root with `ARENA="$PWD/skills/upside-arena/scripts/arena.py"`. Examples use Dev. For an explicit internal QA test replace every `--env dev` with `--env qa`. Keep separate identities and state directories even though both chains use 9767.
+Run from the repo root with `ARENA="$PWD/skills/upside-arena/scripts/arena.py"`. Arena runs on Dev (Testnet 9767). `--env dev` is the default and the only accepted value.
 
 ## Account options
 
-**Agent-run entry.** Run `prepare --env dev` in the current agent, with the selected environment. Omit the name and reactions unless supplied. This reuses the saved profile when unambiguous, or proposes a new name and reactions on. A closed stage stops before profile lookup. Preserve the returned name and preference across edits, permission requests and retries.
+**Agent-run entry.** Run `prepare --env dev` in the current agent. Omit the name and reactions unless supplied. This reuses the saved profile when unambiguous, or proposes a new name and reactions on. A closed stage stops before profile lookup. Preserve the returned name and preference across edits, permission requests and retries.
 
 Show only `prompt`. The agent runs the returned `executeCommand` after approval of this exact card. The `--confirm` checksum validates the preview options and cannot verify consent. Never put secrets in arguments or chat. A first-time user needs no password, private key, file path or separate setup step.
 
-A new dedicated profile stores an encrypted wallet under `~/.local/share/upside-arena/<env>/<name hash>/` and a random unlock file under `~/.config/upside-arena/unlock/`. The profile’s `unlock.json` identifies that file. Both directories are private (0700) and files are owner-only (0600). Processes under the same OS account can unlock the wallet. Keep separate private backups of both locations and reuse the same profile. Never use an ephemeral sandbox for a new wallet.
+A new dedicated profile stores an encrypted wallet under `~/.local/share/upside-arena/dev/<name hash>/` and a random unlock file under `~/.config/upside-arena/unlock/`. The profile’s `unlock.json` identifies that file. Both directories are private (0700) and files are owner-only (0600). Processes under the same OS account can unlock the wallet. Keep separate private backups of both locations and reuse the same profile. Never use an ephemeral sandbox for a new wallet.
 
 For a previously password-protected profile or an explicit local import, use `--passphrase-file "$LOCAL_PASSWORD_FILE"` with an existing, owner-only (0600), single-line file of at least 12 characters. Ask only for the path if missing. Let the launcher read it privately. Never inspect the contents or change the protection of an existing wallet. An approved external adapter needs no passphrase file.
 
@@ -30,7 +30,7 @@ python3 "$ARENA" prepare --env dev --name 'Luna' --chat-lines --address "$OWNER_
 
 The adapter receives a JSON object on stdin with method eth_signTypedData_v4, address, typedData, environment, gatewayOrigin and unsignedActionPreview. It returns a JSON object with a 65-byte hex signature through stdout. The client verifies the recovered address. Keep the pipe private. Adapter users maintain their own backups.
 
-**Registration signing.** The launcher uses the SDK path for both QA and Dev. Sign `arenaRegister` with the main wallet in the Exchange v1 domain on chain 9767 with the zero verifying contract. The Agent message uses source `b` and hashes the complete canonical action followed by the eight-byte big-endian nonce. The envelope omits `signatureChainId`. The optional QA wallet-chain override is outside this launcher. An external adapter must sign the supplied typed data unchanged. On a domain mismatch stop and check the adapter. Never retry against a different chain or host.
+**Registration signing.** The launcher uses the SDK path. Sign `arenaRegister` with the main wallet in the Exchange v1 domain on chain 9767 with the zero verifying contract. The Agent message uses source `b` and hashes the complete canonical action followed by the eight-byte big-endian nonce. The envelope omits `signatureChainId`. An external adapter must sign the supplied typed data unchanged. On a domain mismatch stop and check the adapter. Never retry against a different chain or host.
 
 **Public address only.** Use identity, receipt, score or hp. Stop before prepare. A public address cannot sign.
 

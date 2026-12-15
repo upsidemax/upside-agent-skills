@@ -1,4 +1,4 @@
-"""Participant enrollment and observation. No trading or transfers."""
+"""Participant enrollment and observation. Orders live in arena_trade. No transfers."""
 
 import getpass
 import hashlib
