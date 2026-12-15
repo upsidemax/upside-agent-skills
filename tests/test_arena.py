@@ -107,6 +107,7 @@ class FakeGateway:
             data = dict(accountId="7", enrolledMarketDeployerId=1)
         elif kind == "approveAgent":
             self.agent, self.expiry = act["agentAddress"], act["validUntil"]
+            data = dict(agentAddress=self.agent)
         elif kind == "arenaTestFunds":
             data = dict(requestId=act["requestId"], targetAddress=self.owner)
             self.entries["test"] = dict(
@@ -449,6 +450,112 @@ class ArenaTests(unittest.TestCase):
             password.chmod(0o600)
             self.assertEqual(self.run_prepared(result)["mainAddress"], first["mainAddress"])
             self.assertFalse((self.state / "unlock.json").exists())
+
+    def test_binding_distinguishes_expired_unbound_and_permanent(self):
+        g = self.gateway
+        g.owner = OWNER
+        address = "0x" + "2" * 40
+        record = dict(name="arena-client", address=address, validUntil="1234")
+        records = [record]
+        original = g.query
+
+        def read(kind, **fields):
+            if kind == "userAgents":
+                return dict(accountId="7", agents=records)
+            return original(kind, **fields)
+
+        with patch.object(g, "query", side_effect=read):
+
+            def lookup():
+                return arena.run(arena.parse(["binding", "--address", OWNER, "--agent-address", address]))[
+                    "data"
+                ]
+
+            public = arena.run(arena.parse(["receipt", "--address", OWNER]))["data"]["agentBinding"]
+            self.assertEqual(public["state"], "agent-address-required")
+            self.assertTrue(public["slots"][0]["expired"])
+            expired = lookup()
+            self.assertEqual(expired["state"], "expired")
+            self.assertEqual(expired["validUntilMs"], 1234)
+            record["validUntil"] = "0"
+            self.assertIsNone(lookup()["validUntilMs"])
+            records.clear()
+            self.assertEqual(lookup()["state"], "unbound")
+            g.agent, g.expiry = address, 0
+            self.assertEqual(lookup()["state"], "verified")
+            self.assertIs(lookup()["expires"], False)
+        self.assertFalse(g.writes)
+
+    def test_expired_local_agent_can_be_renewed_only_with_reviewed_options(self):
+        g = self.gateway
+        with patch.dict(os.environ, HOME=self.temp.name), patch("sys.stdin.isatty", return_value=False):
+            prepared = self.prepare_agent("--agent-minutes", "60")
+            self.assertIn("60-minute", prepared["prompt"])
+            self.run_prepared(prepared)
+            self.assertGreater(g.expiry, arena_api.now() + 59 * 60_000)
+            address = g.agent
+            g.agent = None
+            record = dict(name="arena-client", address=address, validUntil="1234")
+            original = g.query
+
+            def read(kind, **fields):
+                if kind == "userAgents":
+                    return dict(accountId="7", agents=[record])
+                return original(kind, **fields)
+
+            with patch.object(g, "query", side_effect=read):
+                binding = arena.run(self.args("observe"))["data"]["agentBinding"]
+                self.assertEqual((binding["state"], binding["validUntilMs"]), ("expired", 1234))
+                before = list(g.writes)
+                preview = arena.run(self.args("renew", "--agent-minutes", "30"))["data"]
+                self.assertEqual(g.writes, before)
+                argv = shlex.split(preview["executeCommand"])[2:]
+                with self.assertRaisesRegex(arena.Rejected, "renewal-confirmation-mismatch"):
+                    arena.run(arena.parse(argv + ["--agent-minutes", "90"]))
+                record["address"] = OWNER
+                with self.assertRaisesRegex(arena.Rejected, "original-slot-not-found"):
+                    self.run_prepared(preview)
+                record["address"] = address
+                result = self.run_prepared(preview)
+                self.assertEqual(result["state"], "verified")
+                self.assertEqual(result["agentAddress"], address)
+                self.assertEqual(g.writes, before + ["approveAgent"])
+                self.assertGreater(result["validUntilMs"], arena_api.now() + 29 * 60_000)
+        with self.assertRaisesRegex(arena.Rejected, "invalid-agent-duration"):
+            self.prepare_agent("--agent-minutes", "0")
+
+    def test_lost_renewal_response_cannot_replay(self):
+        g = self.gateway
+        with patch.dict(os.environ, HOME=self.temp.name):
+            self.run_prepared(self.prepare_agent())
+            record = dict(name="arena-client", address=g.agent, validUntil="1234")
+            g.agent = None
+            original = g.query
+
+            def read(kind, **fields):
+                if kind == "userAgents":
+                    return dict(accountId="7", agents=[record])
+                return original(kind, **fields)
+
+            with patch.object(g, "query", side_effect=read), patch.object(
+                g, "call", side_effect=TimeoutError
+            ) as send:
+                preview = arena.run(self.args("renew"))["data"]
+                with self.assertRaises(TimeoutError):
+                    self.run_prepared(preview)
+                with self.assertRaisesRegex(arena.Rejected, "renewal-unconfirmed-check-binding"):
+                    self.run_prepared(preview)
+                send.assert_called_once()
+
+    def test_transport_failure_gives_safe_next_step(self):
+        with patch.object(self.gateway, "query", side_effect=TimeoutError), patch(
+            "sys.argv", ["arena.py", "prepare"]
+        ), patch("builtins.print") as out:
+            self.assertEqual(arena.main(), 1)
+            failure = json.loads(out.call_args.args[0])
+            self.assertEqual(failure["reason"], "transport-unavailable")
+            self.assertIn("Never replay", failure["next"])
+            self.assertFalse(self.gateway.writes)
 
     def test_registration_and_settings(self):
         test = self.join()

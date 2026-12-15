@@ -12,6 +12,7 @@ import sys
 
 from arena_api import (
     check_execution,
+    now,
     join_confirmation,
     profile_path,
     profile_root,
@@ -26,6 +27,7 @@ from arena_api import (
     need,
 )
 import arena_protocol as protocol
+from arena_binding import binding, optional_binding
 from arena_views import SCENES, competition_markets, reactions
 
 VIEWS = {
@@ -53,20 +55,31 @@ PHASES = ("test", "formal")
 def parse(argv):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     commands = parser.add_subparsers(dest="command", required=True)
-    for command in [*VIEWS, "identity", "reactions", "prepare", "plan", "join", "observe", "settings"]:
+    for command in [
+        *VIEWS,
+        "binding",
+        "renew",
+        "identity",
+        "reactions",
+        "prepare",
+        "plan",
+        "join",
+        "observe",
+        "settings",
+    ]:
         p = commands.add_parser(command, allow_abbrev=False)
         write = command in ("join", "settings")
         p.add_argument(
             "--env",
             choices=["dev", "qa"],
             default="dev",
-            required=write,
+            required=write or command == "renew",
             help="Dev for public use. QA only for internal testing.",
         )
-        if command in ACCOUNT | {"identity", "join", "prepare", "reactions"}:
+        if command in ACCOUNT | {"binding", "identity", "join", "prepare", "reactions"}:
             p.add_argument(
                 "--address",
-                required=command in ACCOUNT or command == "identity",
+                required=command in ACCOUNT or command in ("identity", "binding"),
                 help="Main wallet public address",
             )
         if command in PHASED | {"join", "observe", "settings", "reactions"}:
@@ -78,7 +91,16 @@ def parse(argv):
                 "--commands", action="store_true", help="Print the approval card and launcher commands"
             )
             p.add_argument("--non-interactive", action="store_true", help=argparse.SUPPRESS)
-        if write:
+        if command in ("prepare", "join", "renew"):
+            p.add_argument(
+                "--agent-minutes",
+                type=int,
+                default=protocol.DEFAULT_AGENT_MINUTES,
+                help="Finite duration for a new approval, in minutes (default 15)",
+            )
+        if command in ("binding", "receipt"):
+            p.add_argument("--agent-address", help="Exact public API wallet address to verify")
+        if write or command == "renew":
             p.add_argument("--confirm", help="Reviewed options checksum from the preview")
         if command == "result":
             p.add_argument("--point", choices=[7, 14, 21, 30], type=int, required=True)
@@ -87,14 +109,14 @@ def parse(argv):
             p.add_argument("--scene", choices=SCENES, help="Filter published lines by scene")
         if command in ("chat", "events", "reactions"):
             p.add_argument("--after", help="Last cursor returned by this feed in the same phase")
-        if command in ("join", "settings", "observe", "prepare", "reactions"):
+        if command in ("join", "settings", "observe", "prepare", "reactions", "renew"):
             p.add_argument("--name", required=command not in ("prepare", "reactions"))
             p.add_argument("--state-dir")
         if write or command == "prepare":
             p.add_argument("--chat-lines", action=argparse.BooleanOptionalAction, required=write)
-        if write:
+        if write or command == "renew":
             p.add_argument("--execute", action="store_true", help="Submit the approved action")
-        if write or command == "prepare":
+        if write or command in ("prepare", "renew"):
             p.add_argument(
                 "--passphrase-file", help="Owner-only local file for an existing or imported wallet"
             )
@@ -106,7 +128,14 @@ def parse(argv):
     a = parser.parse_args(argv)
     if getattr(a, "address", None):
         a.address = protocol._address(a.address)
-    if a.command == "settings" and a.passphrase_file:
+    if hasattr(a, "agent_minutes"):
+        need(
+            0 < a.agent_minutes and now() + a.agent_minutes * 60_000 < protocol.I64_MAX,
+            "invalid-agent-duration",
+        )
+    if a.command in ("binding", "receipt") and a.agent_address:
+        a.agent_address = protocol._address(a.agent_address)
+    if a.command in ("settings", "renew") and a.passphrase_file:
         a.passphrase_file = str(Path(a.passphrase_file).expanduser().absolute())
     if getattr(a, "name", None) is not None:
         need(
@@ -220,6 +249,8 @@ def public(a, wire, phase):
         if a.after:
             fields["afterLineEventId" if a.command == "chat" else "afterEventId"] = a.after
     data = wire.query(VIEWS[a.command], **fields)
+    if a.command == "receipt":
+        return dict(data, agentBinding=optional_binding(wire.query, a.address, a.agent_address))
     if a.command == "rules":
         try:
             markets = competition_markets(wire)
@@ -401,6 +432,7 @@ def prepare(a, wire, phase, ctx):
             and (not (profile / "vault.json").exists() or (profile / "unlock.json").exists()),
             "owner-passphrase-file-required",
         )
+    extra += ["--agent-minutes", str(a.agent_minutes)]
     extra += ["--confirm", join_confirmation(a, phase["stage"])]
     action = "Claim test funds" if phase["stage"] == "test" else "Register"
     environment = "QA (internal)" if a.env == "qa" else "Dev"
@@ -408,7 +440,7 @@ def prepare(a, wire, phase, ctx):
         f"{environment} · {'Public name' if phase['stage'] == 'formal' else 'Profile'} {a.name} · CHAT LOG {'on' if a.chat_lines else 'off'}",
         f"Wallet: {wallet}"
         + (" · unlocks under this OS account" if not a.wallet_command and not a.passphrase_file else ""),
-        "Includes account setup, MD1 and 15-minute agent trading access if needed.",
+        f"Includes account setup, MD1 and {a.agent_minutes}-minute agent trading access if needed.",
         "No orders or transfers."
         + (
             " Name and wallet are fixed. Registration may restrict transfers."
@@ -458,6 +490,8 @@ def run(a):
             ),
         )
     wire = Wire(a.env)
+    if a.command == "binding":
+        return dict(ctx, data=binding(wire.query, a.address, a.agent_address))
     if a.command == "observe":
         from arena_join import participate
 
@@ -468,6 +502,15 @@ def run(a):
         exc.initial_read = True
         raise
     ctx.update(stage=phase.get("stage"), dataPhase=phase.get("dataPhase"), entry=gate(phase))
+    if a.command == "renew":
+        from arena_join import renew
+
+        a.phase = phase.get("stage")
+        need(a.phase in PHASES and phase.get("view", {}).get("dataState") == "ready", "inactive-phase")
+        if a.execute:
+            need(a.confirm, "renew-preview-required")
+            ensure_dependencies()
+        return dict(ctx, data=renew(a, wire))
     if a.command == "prepare":
         return prepare(a, wire, phase, ctx)
     if write:
@@ -564,13 +607,25 @@ def main():
             error["next"] = (
                 "Use a configured private passphrase file or an approved wallet adapter in this agent. Never request secrets in chat."
             )
+        elif reason in (
+            "renewal-unconfirmed-check-binding",
+            "original-slot-not-found",
+            "agent-not-expired",
+        ):
+            error["next"] = "Check the original agent with binding. Do not replay or replace the approval."
+        elif reason in ("renew-preview-required", "renewal-confirmation-mismatch"):
+            error["next"] = "Preview renew again and obtain approval of the exact duration and address."
+        elif reason == "transport-unavailable":
+            error["next"] = (
+                "Retry a read once on the same host. For an attempted write, check its original receipt or binding first. Never replay an uncertain write."
+            )
         elif reason == "entry-rate-limited":
             error["next"] = "Wait retryAfterMs, then rerun the original join command with the same profile."
         elif reason == "read-rate-limited":
             error["next"] = "Respect retryAfterMs. Retry the read or observe any pending entry."
         elif reason in ("agent-expired-review-required", "agent-unbound-review-required"):
             error["next"] = (
-                "Owner must review and restore the original agent binding separately before joining."
+                "Check binding for the saved agent. For a confirmed expired arena-client slot, preview renew and request explicit approval."
             )
         elif (
             a

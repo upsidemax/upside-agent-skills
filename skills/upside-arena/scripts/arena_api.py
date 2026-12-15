@@ -138,6 +138,8 @@ class Wire:
             return r.status, row
         except PermissionError:
             raise Rejected("runtime-network-permission-required") from None
+        except (http.client.HTTPException, OSError):
+            raise Rejected("transport-unavailable") from None
         finally:
             conn.close()
 
@@ -174,6 +176,7 @@ def join_confirmation(a, phase):
         phase,
         a.name,
         a.chat_lines,
+        a.agent_minutes,
         str(profile_path(a).resolve()),
         a.address,
         a.agent_address,

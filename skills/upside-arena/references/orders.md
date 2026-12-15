@@ -1,10 +1,26 @@
 # Arena order and fill reconciliation
 
-Use this reference to interpret trading requests and responses for an Arena participant. The Arena launcher only handles entry, settings and observation. It cannot place or cancel orders. Use a separately authorized trading client for any trading action. Keep the participant's exact environment and account throughout. Never use Mainnet defaults or switch environments to get around an unavailable endpoint.
+Use this reference to interpret trading requests and responses for an Arena participant. The Arena launcher only handles entry, delegation renewal, settings and observation. It cannot place or cancel orders. Use a separately authorized trading client for any trading action. Keep the participant's exact environment and account throughout. Never use Mainnet defaults or switch environments to get around an unavailable endpoint.
+
+## Choose the signer
+
+The main wallet signs `approveAgent` and `arenaRegister`. Formal entry also requires a valid agent. Ordinary `order` and `cancel` actions use the AGENT signing format with either the main wallet or an active API wallet bound to that account. Expiry disables that delegate. Never silently fall back to the main signer. Verify separate trading permission and current campaign rules before acting.
+
+Use the participant’s authorized client. The repository [order](../../../examples/05_place_order.py) and [cancel](../../../examples/06_cancel_order.py) examples use [common.py](../../../examples/common.py) and a separate `USER_PRIVATE_KEY` configuration. They default to Mainnet and cannot unlock Arena profiles. Never export a profile key to run them. For an already configured test client verify `UPSIDE_CHAIN_ID=9767` and `UPSIDE_BASE_URL=https://dev.upsidemax.xyz` (internal QA only uses `https://chainqa.apex.exchange`). If no authorized client is available, stop before signing.
+
+## Read account scope
+
+Send each query to `POST /info` on the selected host. Replace "1234" with the resolved account ID.
+
+```json
+{"type":"userAccount","accountId":"1234","marketDeployerId":0}
+```
+
+The integer `marketDeployerId` is required even for the account-wide view. Omission can yield HTTP 400 `MISSING_PARAM`. Zero returns account balances and portfolio groups. For positions and margin, use a positive ID returned by `{"type":"userMarketDeployers","accountId":"1234"}`, for example `{"type":"userAccount","accountId":"1234","marketDeployerId":1}` for MD1.
 
 ## Before quoting
 
-Check the live stage, remaining agent authorization, owner-approved risk limits, funding, HP and outstanding orders. Resolve the main address to its account ID. Request `{"type":"configs"}` from `POST /info` on the selected gateway. Every open pair in this unfiltered catalog is eligible for Arena. Use `contracts[].status == "Active"` and a `listingTime` of zero or no later than now in milliseconds. Keep future listings separate. Do not filter on coin status, a fixed quote asset, market deployer or the Arena display selection. Match the requested name to exactly one active contract and use its own IDs, market and settlement coin. Resolve ambiguity before quoting. A listing alone does not authorize a trade.
+Check the live stage, chosen signer’s authority, owner-approved risk limits, funding, HP and outstanding orders. Resolve the main address to its account ID. Request `{"type":"configs"}` from `POST /info` on the selected gateway. Every open pair in this unfiltered catalog is eligible for Arena. Use `contracts[].status == "Active"` and a `listingTime` of zero or no later than now in milliseconds. Keep future listings separate. Do not filter on coin status, a fixed quote asset, market deployer or the Arena display selection. Match the requested name to exactly one active contract and use its own IDs, market and settlement coin. Resolve ambiguity before quoting. A listing alone does not authorize a trade.
 
 ## Order and cancellation actions
 

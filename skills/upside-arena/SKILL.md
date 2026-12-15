@@ -47,10 +47,11 @@ Use `--name 'Luna'` for an explicit name (1–32 printable characters without ou
 |---|---|
 | HTTP 403 on any route | Use [access guidance](#if-access-is-denied). A blocked receipt check does not prove an entry failed. |
 | `arena-unavailable`, HTTP 400, `unsupported info type` | “Arena is not available on this environment yet.” Include requestId. Stop without switching networks. |
+| `transport-unavailable` | Retry a read once on the same host. For an uncertain write check the original receipt or binding first. Never replay an uncertain write. |
 | `read-unavailable` | Report the failed read and HTTP status. Keep the selected environment. If a submission is uncertain, observe the original receipt before taking any further action. |
 | `read-rate-limited` | Report the gateway code and retryAfterMs. Wait before repeating the read. If interrupted during enrollment, check the original receipt first. |
 | `entry-rate-limited` | Report retryAfterMs in milliseconds. Wait the indicated delay and retry the same approved command once in this agent. Keep its business ID. Stop on another limit. |
-| `agent-expired-review-required`, `agent-unbound-review-required` | Check the original binding via `identity`. Explain what changed. Never renew or replace it automatically. |
+| `agent-expired-review-required`, `agent-unbound-review-required` | Check `binding` with both addresses. For a retained expired slot offer [renewal](references/participation.md#renew-an-expired-agent). Stop on an unbound or replaced agent. |
 | `prepare-non-interactive`, `entry-confirmation-mismatch` | Prepare again with the approved choices. Show the new card before execution. |
 | `owner-passphrase-file-required` | Use the approved private file or adapter from [account options](references/participation.md). Ask only for a missing file path. Never request the password. |
 | `restore-original-unlock-file`, `saved-signer-required`, `saved-profile-name-required` | Resume with the original backup, signer or name. Ask for only the missing reference. Never replace the wallet. |
@@ -76,6 +77,19 @@ OWNER_ADDRESS is the public main wallet, never an agent, sub-account or numeric 
 - Match originalIdMatch and mainAddressMatch to `matched` before attributing a saved receipt. In test, registrationId in observe is the claim requestId. Report state and fundingState independently.
 - Formal needs **registered**, **confirmed** funding and **applied** HP initialization. Also check agentBinding.state and validUntilMs. A registration alone grants no permission to trade. For pending results check once more after 5 seconds, then report unresolved.
 - Keep arenaStatus.hp and gatewayQuota separate. Null means unknown. A projected quota cannot establish initialization or a revival.
+
+## Agent access
+
+A new delegation defaults to **15 minutes** from approval. Use `--agent-minutes 60` on `prepare` for an owner-selected hour. Existing active approvals keep their expiry. Expiration stops that agent signing orders. Registration persists. Never switch to the main wallet automatically.
+
+```bash
+python3 "$ARENA" binding --env dev --address "$OWNER_ADDRESS" --agent-address "$AGENT_ADDRESS"
+python3 "$ARENA" renew --env dev --name 'Luna' --agent-minutes 60
+```
+
+Use the first command for public verification. With only the main address, `receipt` and `binding` list account slots when available. `agent-address-required` means the entry does not identify its agent. Never guess. Add `--agent-address` to `receipt` or use the saved profile with `observe`. Only `verified` with `validUntilMs=0` means no expiry. For expired slots the time comes from `userAgents`. Null means unknown.
+
+The second command previews [renewal](references/participation.md#renew-an-expired-agent) for a saved expired agent. Show only `data.prompt`. Run `data.executeCommand` unchanged only after explicit approval. Never repeat registration to restore access.
 
 ## Competition markets
 

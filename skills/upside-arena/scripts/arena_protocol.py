@@ -5,7 +5,7 @@ import re
 from time import time
 
 MAX_MD = 16
-MAX_TTL_MS = 15 * 60 * 1000
+DEFAULT_AGENT_MINUTES = 15
 U64_MAX = (1 << 64) - 1
 I64_MAX = (1 << 63) - 1
 DOMAIN_TYPE = "EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"

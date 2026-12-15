@@ -41,7 +41,13 @@ The adapter receives a JSON object on stdin with method eth_signTypedData_v4, ad
 
 Both send campaignId arena-s1 and the approved chatLines value. Before formal entry the client checks all prior test deliveries, main and sub-account balances, frozen funds, cross and isolated collateral and portfolio groups across joined markets. Any nonzero bucket, incomplete evidence or changed family stops entry. The server decides final eligibility. Never move funds to meet these checks.
 
-The client uses the existing valid agent binding or creates a short approval in the arena-client slot. A different agent in that slot blocks approval. If the approval expired or a previously used agent is unbound, stop. Check the saved agent and main addresses with `identity` in this agent. Explain any missing authorization. Never renew without separate approval. Resume with the same profile once the binding is valid. Keep the same profile for the next round and confirm each round separately.
+The client reuses an existing valid binding or requests 15 minutes of trading access in the `arena-client` slot. To request an hour, add `--agent-minutes 60` to `prepare` and show the updated card. Only positive whole minutes are accepted. A different agent in the slot blocks approval. Keep the profile for the next round and confirm each round separately.
+
+## Renew an expired agent
+
+1. Run `observe` for the saved profile. For public checks use `binding --address "$OWNER_ADDRESS" --agent-address "$AGENT_ADDRESS"` in the same environment. A live agent must match the main account. An expired address may return `isAgent=false` and `validUntil=0` from `accountByAddress`. Look up the exact address in `POST /info` with `{"type":"userAgents","accountId":"1234"}` using the real main account ID. Only a retained matching slot establishes the old expiry.
+2. For an expired local profile run `python3 "$ARENA" renew --env dev --name 'Luna' --agent-minutes 60` with the chosen duration. Include the original `--state-dir` and `--passphrase-file` if applicable. Show `data.prompt` and wait for “1. Renew” or “2. Cancel”. Only after approval run `data.executeCommand` in this agent.
+3. Expect `data.state=verified` and the new `validUntilMs`. This submits only an owner-signed `approveAgent`. For a lost reply check `binding` again. Never resend or remove a send marker. Stop if the slot was removed, replaced or cannot be verified. External adapters must renew the same named address through their original approved client.
 
 ## Settings
 
