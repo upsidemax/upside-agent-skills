@@ -79,7 +79,7 @@ BASE_URL = _env("UPSIDE_BASE_URL", MAINNET_BASE_URL).rstrip("/")
 WS_URL = _env("UPSIDE_WS_URL", "wss://" + BASE_URL.split("://", 1)[-1] + "/ws")
 CHAIN_ID = int(_env("UPSIDE_CHAIN_ID") or chain_id_for(BASE_URL))
 
-# Invitation code for registerAccount (required on Mainnet and Devnet). Request one from the
+# Invitation code for registerAccount (required on Mainnet). Request one from the
 # UpsideMAX team and provide it via UPSIDE_INVITE_CODE (or a .env entry). None is bundled.
 INVITE_CODE = _env("UPSIDE_INVITE_CODE", "")
 
@@ -155,17 +155,32 @@ def _post(path, json_body, base=None, timeout=15, retries=3):
     raise last
 
 
-def send_exchange(pk, action, base=None, invite_code=None, timeout=15):
+def send_exchange(pk, action, base=None, invite_code=None, timeout=15, sync=None):
     """Sign + POST to /exchange. Returns (http_status, json_body).
 
     Signs over the chain id of ``base`` when given, otherwise the configured CHAIN_ID."""
     chain_id = chain_id_for(base) if base and base.rstrip("/") != BASE_URL else None
     env = sign_envelope(pk, action, invite_code=invite_code, chain_id=chain_id)
-    r = _post("/exchange", env, base=base, timeout=timeout)
+    if sync is not None:
+        if action["type"] not in ("order", "cancel", "cancelByCloid", "cancelAll", "modify"):
+            raise ValueError("sync is not supported for this action")
+        if type(sync) is not bool:
+            raise ValueError("sync must be a boolean")
+        env["sync"] = sync
+    # A transport failure can occur after the server accepted the write.
+    r = _post("/exchange", env, base=base, timeout=timeout, retries=1)
     try:
         return r.status_code, r.json()
     except ValueError:
         return r.status_code, {"_raw": r.text}
+
+
+def single_status(code, body):
+    """Result for a single synchronous order or cancellation. No inferred fills."""
+    if code != 200 or body.get("status") != "ok":
+        return None
+    statuses = body.get("response", {}).get("data", {}).get("statuses", [])
+    return statuses[0] if len(statuses) == 1 else None
 
 
 def info(query, base=None, timeout=10):
@@ -191,28 +206,33 @@ def wait_until(predicate, timeout_sec=60, poll_sec=2, label="condition"):
     return None
 
 
-def register_account(pk, base=None, invite_code=None):
-    """One-liner registerAccount. Returns accountId (string) or None on failure.
-
-    Handles the two success cases:
-      - 200 + response.accountId  (fresh)
-      - 409 ACCOUNT_ALREADY_EXISTS with 'accountId=N' in message (already registered)
-    """
-    invite_code = invite_code if invite_code is not None else INVITE_CODE
-    if not invite_code:
-        print("  ! No invitation code set. Request one from the UpsideMAX team and set UPSIDE_INVITE_CODE.")
+def register_account(pk, base=None, invite_code=None, market_deployer_id=None):
+    """Register once. Resolve an existing or timed-out registration by address."""
+    address = addr_of(pk)
+    action = {"type": "registerAccount", "address": address}
+    if market_deployer_id is not None:
+        action["marketDeployerId"] = market_deployer_id
+    if (base or BASE_URL).rstrip("/") == DEVNET_BASE_URL:
+        invite_code = None
+    elif not invite_code and not INVITE_CODE:
+        print("Set UPSIDE_INVITE_CODE for Mainnet registration.")
         return None
-    code, r = send_exchange(pk, {
-        "type": "registerAccount",
-        "address": addr_of(pk),
-    }, base=base, invite_code=invite_code)
-    aid = r.get("response", {}).get("accountId")
-    if aid:
-        return str(aid)
-    msg = str(r.get("message", ""))
-    if "accountId=" in msg:
-        return msg.split("accountId=")[-1].strip()
-    print(f"  ! registerAccount failed http={code}: {r}")
+    else:
+        invite_code = invite_code or INVITE_CODE
+    try:
+        code, r = send_exchange(pk, action, base=base, invite_code=invite_code)
+    except requests.Timeout:
+        code, r = 504, {}
+    if code == 200 and r.get("status") == "ok":
+        aid = r.get("response", {}).get("accountId")
+        if aid and str(aid) != "0":
+            return str(aid)
+    if code in (409, 504):
+        lookup = info({"type": "accountByAddress", "address": address}, base=base)
+        aid = lookup.get("accountId")
+        if aid and str(aid) != "0" and not lookup.get("isAgent"):
+            return str(aid)
+    print(f"  ! registerAccount unresolved http={code}: {r.get('code')}. Check accountByAddress before retrying.")
     return None
 
 

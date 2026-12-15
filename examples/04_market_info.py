@@ -46,8 +46,7 @@ def main():
     ready = ms.get("priceReady")
     if not ready:
         print("⚠  priceReady=false. This contract has no oracle price yet.")
-        print("   Orders will still receive http=202 (accepted) but the matching")
-        print("   engine will silently drop them because price-band validation fails.")
+        print("   Wait for a usable mark before submitting orders.")
         print()
 
     l2 = info({"type": "l2Book", "asset": contract_id})

@@ -39,3 +39,7 @@ jobs:
           done
           [ $fail -eq 0 ] && echo "✓ all examples compile"
           exit $fail
+      - name: Run offline API tests
+        run: |
+          python3 -m pip install eth-account eth-keys eth-utils 'eth-hash[pycryptodome]' requests websocket-client
+          python3 -m unittest discover -s tests

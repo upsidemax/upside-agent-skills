@@ -74,26 +74,7 @@ Unknown channel type:
 
 ## Ping / keepalive
 
-The server does not send heartbeats. The client MUST:
-
-- Send WS-level `ping` frames every ~30 s.
-- Detect close events and reconnect.
-- On reconnect, resend all subscriptions.
-
-Example Python (using `websocket-client`):
-```python
-import threading, time
-
-def ping_forever(ws):
-    while ws.connected:
-        try:
-            ws.ping()
-        except Exception:
-            break
-        time.sleep(30)
-
-threading.Thread(target=ping_forever, args=(ws,), daemon=True).start()
-```
+The server sends WebSocket Ping control frames every 30 seconds. Answer with Pong carrying the same payload. Standard clients handle this while reading. No application heartbeat is required. On disconnect reconnect with bounded backoff, resubscribe, then reconcile via REST. Replace the entire L2 snapshot on every frame.
 
 ## Backpressure
 
@@ -132,7 +113,7 @@ Read-only. **Skip** the Confirming gate.
 | WS handshake OK, subscribe sent, no messages | client using the unsupported `msg:"Subscribe"` form | switch to `method:"subscribe"` |
 | `BAD_SUBSCRIPTION missing/invalid params for type=l2Book` | wrong param name (`coin` / `contractId`) | use `asset` |
 | WS handshake returns HTTP 200 + text/html | the `/ws` path is not being proxied | verify the endpoint URL (`wss://upsidemax.xyz/ws` or `wss://dev.upsidemax.xyz/ws`); see [`../../upside-onboarding/_shared/endpoints.md`](../../upside-onboarding/_shared/endpoints.md) |
-| Connection drops after 60 s idle | no client-side ping | add a periodic ping loop |
+| Disconnect around 60 seconds | missing Pong | ensure the read loop processes control frames |
 | Messages stop after a high-volume burst | backpressure — the server closed the connection | reconnect and resume; check consumer speed |
 
 ## See also

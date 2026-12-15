@@ -1,6 +1,6 @@
 ---
 name: upside-websocket
-description: "UpsideMAX real-time streams — the single skill for WebSocket subscriptions. Trigger when the user says: stream / subscribe / live price / real-time / watch the book / watch trades / listen to fills / order stream / websocket / WS / push / feed / candle stream / 订阅 / 实时 / 推送 / 行情推送 / 监听. The subscribe protocol uses `{method:\"subscribe\", subscription:{…}}`; the `msg:Subscribe` form is not supported."
+description: "UpsideMAX real-time streams — the single skill for WebSocket subscriptions. Trigger when the user says: stream / subscribe / live price / real-time / watch the book / watch trades / listen to fills / order stream / websocket / WS / push / feed / allMarkets / ticker / userAccount / openOrders / userFills / userVaultUpdates / candle stream / 订阅 / 实时 / 推送 / 行情推送 / 监听. The subscribe protocol uses `{method:\"subscribe\", subscription:{…}}`; the `msg:Subscribe` form is not supported."
 license: MIT
 metadata:
   author: upside-agent-skills
@@ -9,11 +9,11 @@ metadata:
   agent:
     requires:
       python: ">=3.9"
-      packages: ["websocket-client"]
+      packages: ["websocket-client", "requests", "eth-account", "eth-keys", "eth-utils", "eth-hash[pycryptodome]"]
     install:
       - id: pip
         kind: python
-        packages: ["websocket-client"]
+        packages: ["websocket-client", "requests", "eth-account", "eth-keys", "eth-utils", "eth-hash[pycryptodome]"]
         label: "Install WebSocket client"
 ---
 
@@ -68,13 +68,9 @@ Read [`../upside-onboarding/_shared/security.md`](../upside-onboarding/_shared/s
 ## Important WebSocket notes
 
 1. **Subscribe envelope** — use `{method:"subscribe"}`, NOT `{msg:"Subscribe"}`. The `msg:"Subscribe"` form returns no data. See [websocket-protocol.md](references/websocket-protocol.md).
-2. **Param name is `asset`** — a string containing the contractId. NOT `coin`, NOT `contractId`, NOT `id`. Wrong param name returns `{"channel":"error","data":{"code":"BAD_SUBSCRIPTION"}}`.
+2. Market subscriptions use asset. Personal subscriptions use user. See [channel parameters](references/channels.md).
 3. **The subscription ACK arrives on `channel: "subscriptionResponse"`** — not on the subscribed channel itself. First real data arrives after the ACK, on the actual channel name.
 
 ## Reconnection
 
-The server does not send heartbeats. Design:
-
-- Client sends WS `ping` every 30s.
-- On unexpected close: reconnect + re-send all subscriptions.
-- Skip re-fetching state via REST if you can resume from the last received `bookVersion` (l2Book) or last `oid` (orderUpdates).
+The server sends WebSocket Ping control frames every 30 seconds. Answer with Pong carrying the same payload. Standard clients handle this while reading. No application heartbeat is required. On disconnect reconnect with bounded backoff, resubscribe, then reconcile via REST. Replace the entire L2 snapshot on every frame.

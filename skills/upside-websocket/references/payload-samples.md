@@ -1,243 +1,322 @@
-# Payload Samples
+# WebSocket response examples
 
-Real messages captured from the UpsideMAX WebSocket (`/ws`). Field names & shapes current as of 2026-07-22.
+Illustrative frames from the API guide. Match the returned channel and inspect the data shape before decoding. See [subscriptions](channels.md).
 
-## Workflow
+## all-markets
 
-1. Look up the channel type you subscribed to.
-2. Match your received payload against the samples below.
-3. Some fields have both a **preferred** and a **legacy** form — handle both for compatibility.
-
-## Subscribe ACK
-
-```json
-{"channel":"subscriptionResponse","data":{"method":"subscribe","subscription":{"type":"l2Book","asset":"1"}}}
-```
-
-Sent immediately after your subscribe frame. Not data — just an acknowledgement.
-
-## Subscribe error
-
-```json
-{"channel":"error","data":{"code":"BAD_SUBSCRIPTION","message":"missing/invalid params for type=l2Book"}}
-```
-
-## l2Book snapshot — empty book
-
-Fresh chain, no orders:
-```json
-{
-  "channel": "l2Book",
-  "data": {
-    "asset": "1",
-    "time": 1784551373479,
-    "bookVersion": 1,
-    "markPx": "0",
-    "oraclePx": "0",
-    "levels": [ [], [] ]
-  }
-}
-```
-
-## l2Book snapshot — with orders
+[`allMarkets`](https://docs.upsidemax.xyz/websocket/all-markets)
 
 ```json
 {
-  "channel": "l2Book",
+  "msg": "AllMarkets",
+  "channel": "allMarkets",
   "data": {
-    "asset": "1",
-    "time": 1784560000000,
-    "bookVersion": 15,
-    "markPx": "800",
-    "oraclePx": "800",
-    "levels": [
-      [{"px":"799","sz":"10","n":2}, {"px":"798","sz":"5","n":1}],
-      [{"px":"801","sz":"3","n":1}, {"px":"802","sz":"8","n":2}]
+    "ts": 1754453600000,
+    "markets": [
+      {
+        "asset": "1",
+        "oraclePx": "1012",
+        "markPx": "1010",
+        "vol24h": "30000",
+        "priceChangePct": "-5.1234"
+      },
+      {
+        "asset": "2",
+        "oraclePx": "500",
+        "markPx": "500",
+        "vol24h": "0",
+        "priceChangePct": "0.0000"
+      }
     ]
   }
 }
 ```
 
-- `levels[0]` = bids (sorted **descending** by `px`)
-- `levels[1]` = asks (sorted **ascending** by `px`)
-- `n` = number of orders at that level
-- `sz` = total size at that level
+## bbo
 
-## trades
+[`bbo`](https://docs.upsidemax.xyz/websocket/bbo)
 
 ```json
 {
-  "channel": "trades",
-  "data": [
-    {"asset":"1", "side":"B", "px":"800", "sz":"1", "time":1784560000000, "tid":42}
-  ]
+  "channel": "bbo",
+  "ts": 1782279307885,
+  "data": {
+    "asset": "1",
+    "time": 1782279300000,
+    "bbo": [
+      {
+        "px": "1133770",
+        "sz": "5",
+        "n": 3
+      },
+      {
+        "px": "1133780",
+        "sz": "2",
+        "n": 1
+      }
+    ]
+  }
 }
 ```
 
-`side` values: `B` (buy taker) / `S` (sell taker). `tid` monotonically increases per contract.
-
 ## candle
+
+[`candle`](https://docs.upsidemax.xyz/websocket/candle)
 
 ```json
 {
   "channel": "candle",
+  "ts": 1782279307885,
+  "data": {
+    "s": "1",
+    "i": "1m",
+    "t": 1782279300000,
+    "T": 1782279360000,
+    "o": "110",
+    "c": "70",
+    "h": "110",
+    "l": "70",
+    "v": "15",
+    "n": 6,
+    "closed": false
+  }
+}
+```
+
+## config
+
+[`config`](https://docs.upsidemax.xyz/websocket/config)
+
+```json
+{
+  "msg": "ConfigChanged",
+  "channel": "config",
+  "data": [
+    {
+      "entityType": 3,
+      "entityId": "10000001",
+      "version": 42,
+      "operation": 3
+    }
+  ],
+  "ts": 1782279307885
+}
+```
+
+## l2-book
+
+[`l2Book`](https://docs.upsidemax.xyz/websocket/l2-book)
+
+```json
+{
+  "channel": "l2Book",
+  "ts": 1782270780000,
   "data": {
     "asset": "1",
-    "interval": "1m",
-    "openTime":  1784560020000,
-    "closeTime": 1784560080000,
-    "open":  "800",
-    "high":  "801",
-    "low":   "799",
-    "close": "800",
-    "volume":"12"
+    "time": 0,
+    "markPx": "0",
+    "oraclePx": "0",
+    "group": 0,
+    "depthTruncated": false,
+    "levels": [
+      [
+        {
+          "px": "200",
+          "sz": "20",
+          "n": 2
+        },
+        {
+          "px": "100",
+          "sz": "10",
+          "n": 1
+        }
+      ],
+      []
+    ]
   }
 }
 ```
 
-Server may emit an "in-progress" update as the current bar evolves, then a "final" version at close. Both are on the same `channel:"candle"`. Distinguish by `time == closeTime` (final) vs `time < closeTime` (in-progress).
+## open-orders
 
-## orderUpdates — order created
-
-```json
-{
-  "channel": "orderUpdates",
-  "data": [
-    {
-      "oid": 12345,
-      "cloid": "0x000…001",
-      "asset": "1",
-      "side": "B",
-      "px": "100",
-      "sz": "1",
-      "st": "Open",
-      "isConditional": false,
-      "time": 1784560000000
-    }
-  ]
-}
-```
-
-## orderUpdates — TP created (conditional)
+[`openOrders.0xabc...123`](https://docs.upsidemax.xyz/websocket/open-orders)
 
 ```json
 {
-  "channel": "orderUpdates",
-  "data": [
-    {
-      "oid": 12346,
-      "asset": "1",
-      "side": "S",
-      "px": "0",
-      "sz": "0",
-      "st": "Untriggered",
-      "isConditional": true,
-      "tp": "1500",
-      "tpt": 0
-    }
-  ]
-}
-```
-
-**Legacy alias**: this field may appear as `cond: true` instead of `isConditional: true`. Handle both:
-
-```python
-def is_conditional(entry):
-    return entry.get("isConditional") is True or entry.get("cond") is True
-```
-
-## orderUpdates — fill (partial)
-
-```json
-{
-  "channel": "orderUpdates",
-  "data": [
-    {
-      "oid": 12345,
-      "asset": "1",
-      "side": "B",
-      "px": "100",
-      "sz": "0.5",         // remaining size
-      "st": "PartiallyFilled",
-      "fillPx": "100",
-      "fillSz": "0.5",
-      "time": 1784561000000
-    }
-  ]
-}
-```
-
-## orderUpdates — rejected
-
-When the matching engine rejects an order (bad contract, insufficient margin,
-position-mode mismatch, etc.) it pushes a `st:"Rejected"` entry. A rejected order
-**appears only here** — it gets no order id, never lands in `openOrders`, and no
-order-id / cloid query can find it.
-
-```json
-{
-  "channel": "orderUpdates",
-  "data": [
-    {"id":"-1","n":"1743600000000","r":"144115188075856500","a":"5","c":1,"code":19,"reason":"account not enrolled","st":"Rejected"}
-  ]
-}
-```
-
-- `id` is always `"-1"`. Correlate on **`n`** (the nonce you signed, echoed back),
-  or on `cid` if you sent a client order id — **not** on `r` (server-assigned
-  requestId, unknown at submit time).
-- `code` / `reason` explain the rejection (`reason` ≤ 40 chars). No `b`/`t`/`p`/`s`
-  (the order never existed).
-
-## config — coin created
-
-```json
-{
-  "channel": "config",
+  "msg": "OpenOrdersSnapshot",
+  "channel": "openOrders.0xabc...123",
   "data": {
-    "eventType": "CoinCreated",
-    "coinId": 5,
-    "name": "XYZ",
-    "szDecimals": 8,
-    "isMargin": 0
-  }
-}
-```
-
-## config — fee update
-
-```json
-{
-  "channel": "config",
-  "data": {
-    "eventType": "ConfigChanged",
-    "field": "takerBps",
-    "before": 5,
-    "after": 6,
+    "type": "userOrders",
+    "accountId": "5",
     "marketDeployerId": 1,
-    "contractId": 1
-  }
+    "contractIdFilter": 0,
+    "truncated": false,
+    "orders": [
+      {
+        "id": "6",
+        "clientOrderId": "0",
+        "accountId": "5",
+        "contractId": 1,
+        "marginMode": "C",
+        "positionSide": "OneWay",
+        "orderSide": "B",
+        "orderType": "L",
+        "timeInForce": "Gtc",
+        "price": "50",
+        "size": "10",
+        "originalSize": "10",
+        "leverage": "10",
+        "status": "Open",
+        "reduceOnly": false
+      }
+    ]
+  },
+  "ts": 1782279307885
 }
 ```
 
-## Status vocabulary (`st` field)
+## order-updates
 
-| value | meaning |
-|---|---|
-| `Open` | rests on book |
-| `PartiallyFilled` | some quantity filled |
-| `Filled` | fully filled |
-| `Canceled` | user or system cancelled |
-| `Untriggered` | conditional (TP/SL) waiting for trigger price |
-| `Triggered` | conditional was hit; matching engine is executing the market close |
-| `Rejected` | rare; e.g. price outside band at match time |
+[`orderUpdates.0xabc...123`](https://docs.upsidemax.xyz/websocket/order-updates)
 
-## Confirming Response
+```json
+{
+  "msg": "OrderHistorySnapshot",
+  "channel": "orderUpdates.0xabc...123",
+  "data": {
+    "rows": [],
+    "count": 0
+  },
+  "ts": 1782279307885
+}
+```
 
-Read-only. **Skip** the Confirming gate.
+## ticker
 
-## See also
+[`ticker.1`](https://docs.upsidemax.xyz/websocket/ticker)
 
-- [websocket-protocol](websocket-protocol.md) — envelope format
-- [channels](channels.md) — how to subscribe to each of these
-- [`../../upside-advanced/references/tpsl.md`](../../upside-advanced/references/tpsl.md) — TP/SL semantics
+```json
+{
+  "msg": "Ticker",
+  "channel": "ticker.1",
+  "data": {
+    "asset": "1",
+    "lastPx": "1010",
+    "openPx": "1000",
+    "priceChange": "10",
+    "priceChangePct": "1.0000",
+    "highPx": "1010",
+    "lowPx": "990",
+    "volume": "30000",
+    "count": 3,
+    "windowStartMs": 1754367200000,
+    "fundingRate": "125",
+    "fundingTime": 1754450000000,
+    "markPx": "1010",
+    "oraclePx": "1012"
+  },
+  "ts": 1754453600000
+}
+```
+
+## trades
+
+[`trades`](https://docs.upsidemax.xyz/websocket/trades)
+
+```json
+{
+  "channel": "trades",
+  "ts": 1782279307885,
+  "data": [
+    {
+      "asset": "1",
+      "px": "1133770",
+      "sz": "5",
+      "time": 0,
+      "side": "B",
+      "tid": 8842931,
+      "height": 1832004,
+      "txIndex": 2
+    }
+  ]
+}
+```
+
+## user-account
+
+[`userAccount.0xabc...123`](https://docs.upsidemax.xyz/websocket/user-account)
+
+```json
+{
+  "msg": "UserAccount",
+  "channel": "userAccount.0xabc...123",
+  "data": {
+    "type": "userAccount",
+    "accountId": "1",
+    "marketDeployerId": 1,
+    "crossEquity": "1000000000000",
+    "marginAvailable": "1000000000000",
+    "totalPositionIM": "643246",
+    "crossPositionMM": "0",
+    "crossCollaterals": [
+      {
+        "coinId": 1,
+        "amount": "1000000000000"
+      }
+    ],
+    "positions": [
+      {
+        "contractId": 1,
+        "size": "5",
+        "leverage": "10",
+        "unrealizedPnl": "0",
+        "mm": "0"
+      }
+    ]
+  },
+  "ts": 1782279307885
+}
+```
+
+## user-fills
+
+[`fills.0xabc...123`](https://docs.upsidemax.xyz/websocket/user-fills)
+
+```json
+{
+  "msg": "TradeFill",
+  "channel": "fills.0xabc...123",
+  "data": [
+    {
+      "c": 1,
+      "aid": "15",
+      "rid": "12",
+      "b": "B",
+      "p": "1133770",
+      "s": "5",
+      "e": "8842931",
+      "sp": "-5",
+      "ps": 0
+    }
+  ],
+  "ts": 1782279307885
+}
+```
+
+## user-vault-updates
+
+[`userVaultUpdates.0x7a1c000000000000000000000000000000000002`](https://docs.upsidemax.xyz/websocket/user-vault-updates)
+
+```json
+{
+  "msg": "UserVaultUpdates",
+  "channel": "userVaultUpdates.0x7a1c000000000000000000000000000000000002",
+  "data": {
+    "isSnapshot": true,
+    "user": "0x7a1c000000000000000000000000000000000002",
+    "updates": [],
+    "count": 0
+  },
+  "ts": 1778889000000
+}
+```

@@ -41,7 +41,8 @@ def main():
         for k in ("crossEquity", "orderFrozen", "marginAvailable",
                     "marginAvailableForOrder", "totalPositionIM", "crossPositionMM",
                     "marginShareType", "depositNonce",
-                    "takerOverrideBps", "makerOverrideBps",
+                    "feePrecision", "takerOverrideFee", "makerOverrideFee",
+                    "effectiveTakerFee", "effectiveMakerFee", "orderLoss",
                     "crossCollaterals", "isolatedCollaterals", "chainBalances",
                     "positions", "portfolioGroups", "contractSettings"):
             v = r.get(k)

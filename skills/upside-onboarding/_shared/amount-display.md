@@ -80,7 +80,7 @@ Order `id` and `oid` are integers as strings. Render as bare digits. Never trunc
 
 ## errorCode
 
-Numeric. Render as `errorCode: <n>` followed by the message. Both `errorCode` and `errorMessage` should appear together — one without the other loses information.
+Numeric. Render as `errorCode: <n>` followed by the message. Use errorMessage on single-action data and error on statuses entries.
 
 ## When to include units
 

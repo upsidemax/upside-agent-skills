@@ -30,7 +30,7 @@ def cmd_list(aid):
     for o in orders:
         print(f"  id={o.get('id')} status={o.get('status')} contract={o.get('contractId')} "
               f"side={o.get('orderSide')} price={o.get('price')} size={o.get('size')} "
-              f"cloid={o.get('cloid') or '-'}")
+              f"cloid={o.get('clientOrderId') or '-'}")
     if not orders:
         print("  (none)")
 
@@ -41,14 +41,14 @@ def cmd_cancel(contract_id, order_id):
     code, r = send_exchange(pk, {
         "type": "cancel",
         "cancels": [{"a": int(contract_id), "o": int(order_id)}],
-    })
+    }, sync=True)
     print(f"http {code}\nbody {json.dumps(r, indent=2, ensure_ascii=False)}")
 
 
 def cmd_cancel_all(contract_id):
     pk, _, _ = require_user_wallet()
     print(f"→ cancelAll contract={contract_id}")
-    code, r = send_exchange(pk, {"type": "cancelAll", "a": int(contract_id)})
+    code, r = send_exchange(pk, {"type": "cancelAll", "a": int(contract_id)}, sync=True)
     print(f"http {code}\nbody {json.dumps(r, indent=2, ensure_ascii=False)}")
 
 

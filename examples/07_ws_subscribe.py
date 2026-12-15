@@ -10,16 +10,7 @@ Backend replies with a subscription ACK on channel "subscriptionResponse":
 
 Then subsequent messages arrive on `channel: "<channel>"` with `data: {…}`.
 
-Known channels:
-  - l2Book      params: asset (contractId as str)      → order book snapshots + deltas
-  - bbo         params: asset                          → best bid/offer changes
-  - trades      params: asset                          → executed trades
-  - candle      params: asset, interval                → candles ("1m", "5m", "1h", …)
-  - config      params: (none)                         → global config change events
-  - orderUpdates.<address>  → per-account order lifecycle events (fills, cancels, TP/SL triggers)
-
-If backend responds `{"channel":"error", "data":{"code":"BAD_SUBSCRIPTION", "message":"…"}}`
-you're on the wrong param name. `asset` (not `coin`, not `contractId`) is the right one.
+Run with --help for all channels. Personal channels take a wallet address.
 
 Usage:
   python3 examples/07_ws_subscribe.py <channel_type> [--asset 1] [--duration 30]
@@ -39,31 +30,39 @@ import websocket
 from common import BASE_URL, WS_URL
 
 
-def build_subscription(chan, asset, interval):
+MARKET = ("l2Book", "bbo", "trades", "ticker", "candle")
+PERSONAL = ("openOrders", "orderUpdates", "userAccount", "userFills", "userVaultUpdates")
+
+
+def build_subscription(chan, asset, interval, address=None, md=1):
     sub = {"type": chan}
-    if chan in ("l2Book", "bbo", "trades"):
-        sub["asset"] = asset
+    if chan in MARKET:
+        sub["asset"] = str(asset)
     if chan == "candle":
-        sub["asset"] = asset
         sub["interval"] = interval
+    if chan in PERSONAL:
+        if not address:
+            raise ValueError(f"{chan} requires --address")
+        sub["user"] = address
+    if chan == "userAccount":
+        sub["marketDeployerId"] = md
     return sub
 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("channel", help="l2Book | bbo | trades | candle | config | orderUpdates")
-    ap.add_argument("--asset", default="1", help="contractId as string (l2Book/bbo/trades/candle only)")
+    ap.add_argument("channel", choices=MARKET + PERSONAL + ("config", "allMarkets"))
+    ap.add_argument("--asset", default="1", help="contractId as string (l2Book/bbo/trades/ticker/candle only)")
     ap.add_argument("--interval", default="1m", help="candle interval, e.g. 1m/5m/1h")
-    ap.add_argument("--address", default=None, help="target address (orderUpdates only)")
+    ap.add_argument("--address", default=None, help="wallet address for personal channels")
+    ap.add_argument("--md", type=int, default=1, help="userAccount marketDeployerId")
     ap.add_argument("--duration", type=int, default=15, help="how many seconds to listen")
     args = ap.parse_args()
 
-    sub = build_subscription(args.channel, args.asset, args.interval)
-    if args.channel == "orderUpdates":
-        if not args.address:
-            print("orderUpdates requires --address <0x…>")
-            return
-        sub = {"type": "orderUpdates", "user": args.address}
+    try:
+        sub = build_subscription(args.channel, args.asset, args.interval, args.address, args.md)
+    except ValueError as exc:
+        ap.error(str(exc))
 
     print(f"→ WS connect  {WS_URL}")
     # Send a User-Agent: handshakes without one are refused with 403.

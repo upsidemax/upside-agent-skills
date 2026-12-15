@@ -40,14 +40,14 @@ curl -s -X POST https://upsidemax.xyz/info \
   -d '{"type":"marketState","asset":"1"}' | grep -q '"asset":"1"' && echo "contract 1 exists"
 ```
 
-If the response has `markPx: "0"` and `priceReady: false`, **the contract exists but is not ready to match orders yet**. Orders will be accepted (HTTP 202) but silently dropped by the matching engine. Not a blocker for skill demo, but do warn the user before placing orders on such a contract.
+If priceReady is false, wait for a valid mark before placing orders.
 
 ## 4. Invitation code
 
-Registration requires an invitation code on Mainnet and Devnet, supplied at envelope level as `inviteCode`. Check that it is set before registering:
+Registration requires an invitation code on Mainnet only, supplied at envelope level as `inviteCode`. Check that it is set before registering:
 
 ```bash
 [ -n "$UPSIDE_INVITE_CODE" ] && echo "invite code set" || echo "set UPSIDE_INVITE_CODE first"
 ```
 
-Without it, `registerAccount` returns `http 400 "inviteCode required"`. Request a code from the UpsideMAX team. Codes are single-use, so do not spend one on a probe registration.
+On Mainnet request a single-use code from the team. Skip this step on Devnet.

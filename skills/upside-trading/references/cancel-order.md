@@ -1,134 +1,21 @@
-# Cancel Order (single, by cloid, and cancelAll)
+# Cancel orders
 
-Three variants. All fire-and-forget (`http 202`).
+Look up [active orders](user-orders.md), match account, contract and exact order ID. Show the affected scope. Follow [confirmation](../../upside-onboarding/_shared/confirming-response.md) before bulk cancellation.
 
-## Workflow
-
-### Cancel one order by oid
-
-1. **Skip Confirming gate** if the user explicitly named the oid (they know what they're cancelling).
-2. **Run**:
-   ```bash
-   python3 examples/06_cancel_order.py cancel <contractId> <oid>   # key from .env
-   ```
-3. **Wait 1-2 s** then verify via [user-orders](user-orders.md).
-
-### Cancel one order by cloid
-
-Same as above but skip the oid lookup:
-```bash
-python3 examples/06_cancel_order.py cancel-by-cloid <contractId> <cloid>
-```
-(Not in the example script — action shape below.)
-
-### Cancel all on a contract
-
-1. **Confirming gate required** — this can wipe many orders.
-2. Show which orders will be cancelled (list them first via [user-orders](user-orders.md)).
-3. **Run**:
-   ```bash
-   python3 examples/06_cancel_order.py cancel-all <contractId>
-   ```
-
-## Action shapes
-
-### cancel — by order id
 ```json
-{"type": "cancel", "cancels": [{"a": 1, "o": 12345}]}
+{"type":"cancel","cancels":[{"a":1,"o":3},{"a":1,"c":"1778763737044"}]}
 ```
-Batch multiple:
+
+Use one identifier per item. The exchange ID o is numeric. For an explicit cancelByCloid use the longer field name.
+
 ```json
-{"type": "cancel", "cancels": [
-  {"a": 1, "o": 12345},
-  {"a": 1, "o": 12346},
-  {"a": 2, "o": 9999}
-]}
+{"type":"cancelByCloid","cancels":[{"a":1,"cloid":"1778763737044"}]}
 ```
 
-### cancelByCloid
-```json
-{"type": "cancelByCloid", "cancels": [{"a": 1, "cloid": "0x000…001"}]}
-```
+Use `python3 examples/06_cancel_order.py cancel 1 3` only for that confirmed target. For synchronous cancel inspect each response.data.statuses entry for the string "success" or an error object (11051 means order ID missing). Reconcile missing orders against orderHistory and userFills.
 
-### cancelAll
-```json
-{"type": "cancelAll", "a": 1}
-```
+## cancelAll
 
-- HTTP 200 (closed-loop, not fire-and-forget).
-- Response: `{"limitCancelled": <n>, "conditionalCancelled": <m>}`
-- `conditionalCancelled` counts TP/SL entries — see [`../../upside-advanced/references/tpsl.md`](../../upside-advanced/references/tpsl.md).
+Use `{"type":"cancelAll","a":1}` for one contract or `{"type":"cancelAll","contracts":[1,2]}` for several. Never combine the fields. Inspect limitCancelled and conditionalCancelled plus per-contract statuses for multiple contracts. Review [cancelAll](https://docs.upsidemax.xyz/exchange/cancel-all) for filters.
 
-## Detecting a successful cancel vs. a no-op
-
-For fire-and-forget cancel:
-
-- If the oid didn't exist: `http 202` still returns. It was a no-op.
-- If the oid existed: cancel processed asynchronously.
-
-Compare `userOrders` count before/after to know which case you're in.
-
-For `cancelAll`: the response tells you exactly how many were cancelled (closed-loop).
-
-## Templates
-
-### Confirming Response — cancelAll only
-
-Render **verbatim** per [_shared/confirming-response.md](../../upside-onboarding/_shared/confirming-response.md):
-
-```
-⚠  About to CANCEL ALL orders on UpsideMAX ({Mainnet | Devnet}).
-
-  Account:      {aid} — {addr_short}
-  Contract:     {contractId} ({symbol_if_known})
-  Will cancel:  {n_limit} limit orders + {n_conditional} conditional (TP/SL) orders
-
-  Cancels are reversible only by re-placing.
-
-Reply "yes" to proceed, anything else to cancel.
-```
-
-### Cancel Confirmed
-```
-✓ Cancelled on UpsideMAX ({Mainnet | Devnet})
-
-  Account:  {aid}
-  Contract: {contractId}
-  Cancelled: {oid_list_or_count}
-```
-
-### CancelAll result
-```
-✓ CancelAll executed on UpsideMAX ({Mainnet | Devnet})
-
-  Account:              {aid}
-  Contract:             {contractId}
-  Limit orders removed: {limitCancelled}
-  TP/SL removed:        {conditionalCancelled}
-```
-
-## Confirming Response
-
-- Cancel single explicit oid: **skip** (safe reversal, user pointed at it).
-- `cancelByCloid`: **skip** if user pointed at the cloid, else **confirm**.
-- `cancelAll`: **always confirm** — can wipe many orders.
-
-## Rate limit note
-
-Cancels typically process faster than orders. No rate limits on cancel volume have been observed.
-
-## Common failure modes
-
-| symptom | cause | fix |
-|---|---|---|
-| Cancel `http 202` but order still there | oid didn't match any open order | double-check oid via `userOrders` |
-| `errorCode: 30` on cancel signed by agent | agent binding may have been revoked | check `userAgents` |
-| `cancelAll` returns `limitCancelled: 0` | nothing was in the book (matching-engine drop before this) | check `userOrders` first |
-| `http 400 "unknown action.type: cancelByCloid"` | `cancelByCloid` not available in this environment | fall back to `cancel` with oid |
-
-## See also
-
-- [place-order](place-order.md) — how orders got into the book
-- [user-orders](user-orders.md) — verify cancels landed
-- [`../../upside-advanced/references/tpsl.md`](../../upside-advanced/references/tpsl.md) — separate `cancelTpSl` for conditional orders
-- [_shared/confirming-response.md](../../upside-onboarding/_shared/confirming-response.md) — when to confirm
+All three actions support envelope sync. HTTP 202 only acknowledges receipt. Reconcile via orderUpdates and userOrders. For a specific conditional leg see [TP/SL](../../upside-advanced/references/tpsl.md).

@@ -24,6 +24,7 @@ def main():
         print(f"✗ /info configs unreachable or unexpected response: {cfg}")
         sys.exit(1)
 
+    print(f"Fee precision: {cfg.get('feePrecision')} (None means no fee override)")
     coins = cfg.get("coins") or []
     mds = cfg.get("marketDeployers") or []
     contracts = cfg.get("contracts") or []
@@ -40,8 +41,8 @@ def main():
         sc = coins_by_id.get(md.get("settleCoinId"))
         sc_str = f"{sc['name']} (coinId={sc['coinId']})" if sc else f"coinId={md.get('settleCoinId')}"
         print(f"  MD={md.get('marketDeployerId')}  settle={sc_str}"
-              f"  deployerAid={md.get('deployerAccountId')}  liquidatorAid={md.get('liquidatorAccountId')}"
-              f"  taker/maker bps={md.get('deployerTakerBps')}/{md.get('deployerMakerBps')}")
+              f"  deployerAid={md.get('deployerAccountId')}"
+              f"  taker/maker raw={md.get('deployerTakerFee')}/{md.get('deployerMakerFee')}")
 
     print(f"\n=== Contracts ({len(contracts)}) ===")
     print(f"  {'cid':>4}  {'name':<20}  {'base':>4}  {'quote':>5}  {'priceScale':>10}  {'qtyScale':>8}"

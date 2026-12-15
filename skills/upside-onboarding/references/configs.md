@@ -42,20 +42,21 @@ Optional filter: `{"type":"configs","marketDeployerId":N}` — trims contracts t
   ],
   "marketDeployers": [
     {"marketDeployerId": 1, "settleCoinId": 1, "deployerAccountId": "1",
-     "liquidatorAccountId": "2", "deployerTakerBps": 5, "deployerMakerBps": 2}
+     "deployerTakerFee": 5, "deployerMakerFee": 2}
   ],
   "contracts": [
     {"contractId": 1, "name": "BTC-USDC", "baseCoinId": 3, "quoteCoinId": 1,
      "marketDeployerId": 1, "priceScale": 2, "qtyScale": 4,
      "tickSize": "1", "stepSize": "1", "defaultLeverage": "10",
      "maxPositionNotional": "1000000000000", "minTradeNtl": "1",
-     "fundingInterval": 3600, "defaultTakerBps": 5, "defaultMakerBps": 2,
+     "fundingInterval": 3600, "defaultTakerFee": 5, "defaultMakerFee": 2,
      "tiers": [{"upperBound": "…","maxLeverage": "50", "imBps": 100, "mmBps": 50}],
      "status": "Active"},
     …
   ],
   "chainFeeAccountId": "…",
-  "chainFeeShareBps": …,
+  "chainFeeShare": 0,
+  "feePrecision": 100000,
   "allIsMarginCoins": […],
   "shareMarginGroups": […]
 }
@@ -91,3 +92,7 @@ Optional filter: `{"type":"configs","marketDeployerId":N}` — trims contracts t
 - [`../../upside-trading/references/market-state.md`](../../upside-trading/references/market-state.md) — per-contract runtime price state (markPx, priceReady, etc.)
 - [`query-account.md`](query-account.md) — balance query, uses `chainBalances[].coinId` which you decode via configs
 - [`../../../../examples/11_show_configs.py`](../../../examples/11_show_configs.py) — runnable dump
+
+## Fees and availability
+
+Check Active status and require the configured scales, tickSize, stepSize, notionalScaleMultiplier and tiers. Read liquidatorAccountId on each contract. Divide fee rates by feePrecision (100000). Null means no override and zero means an explicit zero. Fields ending in Bps still use 10000. Refresh configs after config changes.

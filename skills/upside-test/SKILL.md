@@ -54,15 +54,7 @@ brevity — expand it to the absolute path above.
    "让我体验" / "我想试试", skip the menu and run `full` directly (account → balance →
    a resting limit order placed and cancelled) — but first apply the invitation
    code rule in step 2 if it will register.
-2. **Registration needs an invitation code — ask for it first.** Any flow that would
-   **register a new account** (`register`, or `full` / `order` / `positions` when
-   there is **no** saved session yet) requires an invitation code, on Mainnet and
-   Devnet. **Before running it, if the user hasn't already given you one, STOP and
-   ask them to enter their invitation code** (they get one from the UpsideMAX team);
-   wait for their reply. Then run the flow with the code prefixed:
-   `UPSIDE_INVITE_CODE=<their-code> python3 "${CLAUDE_PLUGIN_ROOT}/skills/upside-test/scripts/play.py" <flow>`.
-   Never register without a code the user gave you. (If a session already exists,
-   flows reuse it — no code needed, so don't ask.)
+2. **Devnet registration needs no invitation code.** For Mainnet registration have the user set `UPSIDE_INVITE_CODE` locally. Reuse an existing session. Never place a Mainnet demo order without explicit authorization.
 3. **A new account has a zero balance.** After registering, the launcher checks the
    balance once and, if it is zero, stops: on Devnet the user contacts the UpsideMAX
    team for Devnet funds; on Mainnet the user deposits funds into the account.
@@ -86,7 +78,7 @@ brevity — expand it to the absolute path above.
 
 | Flow | Command | What the user sees |
 | --- | --- | --- |
-| 一键全流程 Full | `play.py full` | account → balance → a resting limit order placed 20% below the mark, then cancelled (no position opened) |
+| 一键全流程 Full | `play.py full` | account → balance → a post-only buy 20% below the mark, then cancellation attempted |
 | 注册 Register | `play.py register` | New wallet → register → balance check (the key is saved locally, never shown) |
 | 下单 Order | `play.py order` | Places a trade (auto-registers first); says whether it filled or is resting |
 | 平仓 Close | `play.py close` | Closes any open position |
@@ -101,13 +93,12 @@ brevity — expand it to the absolute path above.
 | 导出 Export | `play.py export` | Saves the wallet to `.env` (mode 600) so the `examples/` scripts use this account |
 | 重置 Reset | `play.py reset` | Moves the session wallet aside (to a timestamped backup file) and starts fresh |
 
-**Recommended first experience:** `full` — it shows the order lifecycle without
-opening a position.
+**Recommended first experience:** `full` — it uses a post-only order. A resting order can fill before cancellation.
 
 ### Useful flags (only when asked)
 
 - `play.py order --side sell --price 64000 --size 0.01 --contract 1` — customize the trade (pass the **display** price/size; the launcher scales to raw)
-- `play.py order --show-code` — also print the exact signed request (bridge to real integration)
+- `play.py order --show-code` (still submits an order) — also print the unsigned action and sync setting (bridge to real integration)
 - `play.py order --again` — repeat your last order's parameters
 - `play.py ws candle --asset 1 --interval 1m --duration 30`
 - `--lang zh` on any command for native Chinese output
@@ -119,11 +110,9 @@ opening a position.
   is real funds. The menu header shows which one.
 - **A new account is empty.** There is no automatic credit on any environment.
   Devnet funds: contact the UpsideMAX team. Mainnet: deposit funds into the account.
-- **Orders may be accepted asynchronously.** A placed order can return
-  `status: "accepted"` with `{ "count": 1 }` — the order `id` is **not** in that
-  response; the script reads it back from `userOrders`. This is expected.
+- **Order outcomes.** The launcher requests synchronous results and cancels only a confirmed resting ID from this submission. Report rejected or unresolved results. Verify open orders and fills before retrying.
 - **`priceReady: false`** on a contract means it has no usable price yet; the
-  script picks another contract.
+  launcher skips submission.
 - **WebSocket** handshakes need a `User-Agent` header (the script sets it); a bare
   client gets a `403`.
 
@@ -141,11 +130,6 @@ A per-flow reference (defaults, flags, output shape) is in
 
 ## Security & notes
 
-- **Invitation code required.** Registration needs an invitation code on Mainnet
-  and Devnet. If a flow reports that no code is set, ask the user for theirs (they
-  request one from the UpsideMAX team), then pass it inline on the command — do
-  **not** invent a code:
-  `UPSIDE_INVITE_CODE=<code> python3 "${CLAUDE_PLUGIN_ROOT}/skills/upside-test/scripts/play.py" full`
 - **No manual pre-flight.** The launcher self-installs its Python dependencies on
   first run and reports any connectivity error itself — do not probe imports or
   `curl` the API before running a flow.
