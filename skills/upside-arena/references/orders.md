@@ -4,7 +4,7 @@ Use this reference to interpret trading requests and responses for an Arena part
 
 ## Before quoting
 
-Check the live stage, remaining agent authorization, owner-approved risk limits, funding, HP and outstanding orders. Resolve the main address to its account ID. Request `{"type":"configs"}` from `POST /info` on the selected gateway. Match the live contract, market and settlement coin. An empty campaign market list is insufficient evidence of tradability. Stop if anything is uncertain.
+Check the live stage, remaining agent authorization, owner-approved risk limits, funding, HP and outstanding orders. Resolve the main address to its account ID. Request `{"type":"configs"}` from `POST /info` on the selected gateway. Every open pair in this unfiltered catalog is eligible for Arena. Use `contracts[].status == "Active"` and a `listingTime` of zero or no later than now in milliseconds. Keep future listings separate. Do not filter on coin status, a fixed quote asset, market deployer or the Arena display selection. Match the requested name to exactly one active contract and use its own IDs, market and settlement coin. Resolve ambiguity before quoting. A listing alone does not authorize a trade.
 
 ## Order and cancellation actions
 

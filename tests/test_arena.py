@@ -675,6 +675,100 @@ class ArenaTests(unittest.TestCase):
         self.assertEqual(self.join()["originalIdMatch"], "unknown")
         self.assertEqual(self.gateway.writes.count("arenaRegister"), 1)
 
+    def test_arena_markets_come_from_all_open_contracts(self):
+        catalog = dict(
+            contracts=[
+                dict(contractId=7, marketDeployerId=1, name="AAA-USDC", status="Active", listingTime=0),
+                dict(contractId=2, marketDeployerId=3, name="BBB-USDT", status="Active", listingTime=1000),
+                dict(name="CCC", status="Frozen"),
+                dict(name="DDD", status="Delisted"),
+                dict(name="EEE", status="Active", listingTime=1001),
+            ]
+        )
+
+        def read(kind, **fields):
+            if kind == "arenaPhase":
+                return dict(stage="formal", view=READY)
+            if kind == "arenaConfig":
+                return dict(markets=[], selectedContractId=None)
+            self.assertEqual((kind, fields), ("configs", {}))
+            return catalog
+
+        with patch.object(self.gateway, "query", side_effect=read), patch(
+            "arena_views.now", return_value=1000
+        ):
+            rules = arena.run(arena.parse(["rules", "--env", "qa"]))["data"]
+            markets = arena.run(arena.parse(["markets", "--env", "qa"]))["data"]
+            self.assertEqual(rules["markets"], [])
+            self.assertIsNone(rules["selectedContractId"])
+            self.assertEqual(rules["competitionMarkets"], markets)
+            self.assertEqual(markets["count"], 2)
+            self.assertEqual([p["name"] for p in markets["pairs"]], ["AAA-USDC", "BBB-USDT"])
+            self.assertEqual([p["name"] for p in markets["upcoming"]], ["EEE"])
+            catalog["contracts"] = []
+            self.assertEqual(arena.run(arena.parse(["markets"]))["data"]["count"], 0)
+            del catalog["contracts"]
+            unknown = arena.run(arena.parse(["rules"]))["data"]["competitionMarkets"]
+            self.assertEqual(unknown["state"], "unknown")
+            self.assertNotIn("count", unknown)
+        self.assertFalse(self.gateway.writes)
+
+    def test_reactions_track_real_events_without_selecting_a_line(self):
+        scenes = ("order", "cancel", "profit", "loss", "kill", "down", "revive")
+        live = dict(
+            lineEventId="line1",
+            participantAddress=OWNER,
+            scene="profit",
+            libraryVersion="2",
+            lineIndex=1,
+            text=None,
+        )
+
+        def read(kind, **fields):
+            if kind == "arenaPhase":
+                return dict(stage="formal", dataPhase="formal", view=READY)
+            if kind == "arenaConfig":
+                return dict(
+                    agentLines=dict(
+                        libraryVersion="2", scenes={s: ["A", "B"] for s in scenes}, throttleMs=5000
+                    ),
+                    broadcastDelayMs=30000,
+                )
+            if kind == "arenaRegistration":
+                return dict(view=READY, registration=dict(chatLines=False))
+            self.assertEqual(kind, "arenaAgentLines")
+            self.assertNotIn("scene", fields)
+            self.assertNotIn("text", fields)
+            if fields["afterLineEventId"] == "start":
+                return dict(
+                    lines=[
+                        dict(live, participantAddress="0x" + "2" * 40, lineEventId="other"),
+                        dict(live, scene="order", lineEventId="order"),
+                        live,
+                    ],
+                    truncated=True,
+                    lastLineEventId="line1",
+                    view=READY,
+                )
+            self.assertEqual(fields["afterLineEventId"], "line1")
+            return dict(
+                lines=[live, dict(live, libraryVersion="1", lineEventId="line2")],
+                truncated=False,
+                lastLineEventId="line2",
+                view=READY,
+            )
+
+        with patch.object(self.gateway, "query", side_effect=read):
+            result = arena.run(
+                arena.parse(["reactions", "--address", OWNER, "--scene", "profit", "--after", "start"])
+            )["data"]
+        self.assertEqual(result["scenes"], list(scenes))
+        self.assertEqual([line["text"] for line in result["lines"]], ["B", None])
+        self.assertEqual(result["lastLineEventId"], "line2")
+        self.assertIs(result["chatLines"], False)
+        self.assertEqual((result["throttleMs"], result["broadcastDelayMs"]), (5000, 30000))
+        self.assertFalse(self.gateway.writes)
+
     def test_public_fields(self):
         for cmd, key in [("score", "user"), ("card", "participantAddress"), ("receipt", "user")]:
             d = arena.run(arena.parse([cmd, "--address", OWNER]))["data"]

@@ -13,6 +13,7 @@ CHAIN = 9767
 CAMPAIGN = "arena-s1"
 MAX_BYTES = 1_048_576
 READS = {
+    "configs",
     "arenaPhase",
     "arenaConfig",
     "arenaRegistration",

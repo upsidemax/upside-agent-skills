@@ -26,10 +26,12 @@ from arena_api import (
     need,
 )
 import arena_protocol as protocol
+from arena_views import SCENES, competition_markets, reactions
 
 VIEWS = {
     "phase": "arenaPhase",
     "rules": "arenaConfig",
+    "markets": "configs",
     "network": "arenaNetwork",
     "settlement": "arenaSettlement",
     "result": "arenaResult",
@@ -51,7 +53,7 @@ PHASES = ("test", "formal")
 def parse(argv):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     commands = parser.add_subparsers(dest="command", required=True)
-    for command in [*VIEWS, "identity", "prepare", "plan", "join", "observe", "settings"]:
+    for command in [*VIEWS, "identity", "reactions", "prepare", "plan", "join", "observe", "settings"]:
         p = commands.add_parser(command, allow_abbrev=False)
         write = command in ("join", "settings")
         p.add_argument(
@@ -61,13 +63,13 @@ def parse(argv):
             required=write,
             help="Dev for public use. QA only for internal testing.",
         )
-        if command in ACCOUNT | {"identity", "join", "prepare"}:
+        if command in ACCOUNT | {"identity", "join", "prepare", "reactions"}:
             p.add_argument(
                 "--address",
                 required=command in ACCOUNT or command == "identity",
                 help="Main wallet public address",
             )
-        if command in PHASED | {"join", "observe", "settings"}:
+        if command in PHASED | {"join", "observe", "settings", "reactions"}:
             p.add_argument("--phase", choices=PHASES, required=write)
         if command in ("board", "result"):
             p.add_argument("--board", choices=BOARDS, default="pnl")
@@ -81,10 +83,12 @@ def parse(argv):
         if command == "result":
             p.add_argument("--point", choices=[7, 14, 21, 30], type=int, required=True)
             p.add_argument("--version")
-        if command in ("chat", "events"):
+        if command == "reactions":
+            p.add_argument("--scene", choices=SCENES, help="Filter published lines by scene")
+        if command in ("chat", "events", "reactions"):
             p.add_argument("--after", help="Last cursor returned by this feed in the same phase")
-        if command in ("join", "settings", "observe", "prepare"):
-            p.add_argument("--name", required=command != "prepare")
+        if command in ("join", "settings", "observe", "prepare", "reactions"):
+            p.add_argument("--name", required=command not in ("prepare", "reactions"))
             p.add_argument("--state-dir")
         if write or command == "prepare":
             p.add_argument("--chat-lines", action=argparse.BooleanOptionalAction, required=write)
@@ -181,6 +185,19 @@ def live_quota(wire, address):
 def public(a, wire, phase):
     if a.command == "phase":
         return phase
+    if a.command == "reactions":
+        stage = a.phase or phase.get("dataPhase") or phase.get("stage")
+        need(stage in PHASES, "no-data-phase")
+        if not a.address or a.name or a.state_dir:
+            entries = [item for item in saved_entries(a, stage) if item["phase"] == stage]
+            need(entries, "saved-entry-or-address-required")
+            if len(entries) > 1:
+                return dict(state="choose-profile", profiles=sorted(item["name"] for item in entries))
+            a.address = protocol._address(entries[0]["owner"])
+            a.name = entries[0]["name"]
+        return dict(reactions(wire, stage, a.address, a.scene, a.after), profile=a.name)
+    if a.command == "markets":
+        return competition_markets(wire)
     if a.command == "identity":
         row = protocol._binding(wire.query, a.address)
         return {
@@ -203,6 +220,18 @@ def public(a, wire, phase):
         if a.after:
             fields["afterLineEventId" if a.command == "chat" else "afterEventId"] = a.after
     data = wire.query(VIEWS[a.command], **fields)
+    if a.command == "rules":
+        try:
+            markets = competition_markets(wire)
+        except GatewayError as exc:
+            if exc.details["http"] in (403, 429):
+                raise
+            markets = dict(source="configs.contracts", state="unknown", gateway=exc.details)
+        except (Rejected, protocol.ProofError, OSError) as exc:
+            if str(exc) == "runtime-network-permission-required":
+                raise
+            markets = dict(source="configs.contracts", state="unknown")
+        return dict(data, competitionMarkets=markets)
     if a.command == "hp":
         try:
             quota = live_quota(wire, a.address)
