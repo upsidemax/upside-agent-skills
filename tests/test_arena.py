@@ -337,6 +337,61 @@ class ArenaTests(unittest.TestCase):
                 with self.assertRaisesRegex(arena.Rejected, "response-binding-mismatch"):
                     wire.query(kind, **fields)
 
+    def test_read_failure_only_reports_unopened_on_explicit_unsupported_type(self):
+        unsupported = {"message": "unsupported info type"}
+        for code, body, reason in [
+            (400, unsupported, "arena-unavailable"),
+            (400, {"message": "invalid account"}, "read-unavailable"),
+            (503, unsupported, "read-unavailable"),
+            (200, {}, "read-unavailable"),
+            (429, None, "read-rate-limited"),
+        ]:
+            with self.subTest(code=code, body=body):
+                self.assertEqual(str(arena_api.GatewayError(code, body, "info")), reason)
+                self.assertEqual(str(arena_api.GatewayError(code, body, "exchange")), "write-unconfirmed-observe-only")
+
+    def test_order_examples_match_readback_and_stay_outside_launcher(self):
+        guide = ROOT / "skills/upside-arena/references/orders.md"
+        examples = [json.loads(block.split("```", 1)[0]) for block in guide.read_text().split("```json\n")[1:]]
+        requests = {item["type"]: item for item in examples}
+        orders = requests["order"]["orders"]
+        ids = [order["c"] for order in orders]
+        self.assertEqual(len(set(ids)), len(orders))
+        self.assertEqual(requests["ordersByCloids"]["cloids"], ids)
+        for order in orders:
+            self.assertEqual(order["a"], requests["userOrders"]["contractId"])
+            for key in ("p", "s", "c"):
+                self.assertRegex(order[key], r"^[1-9][0-9]*$")
+        self.assertEqual(requests["cancelByCloid"]["cancels"][0]["cloid"], ids[0])
+        for op in ("order", "cancel", "cancelByCloid"):
+            self.assertNotIn(op, arena_api.WRITES)
+
+    def test_arena_guides_keep_units_preferences_and_order_lookups_explicit(self):
+        directory = ROOT / "skills/upside-arena"
+        examples = [
+            line for file in ("SKILL.md", "references/participation.md")
+            for line in (directory / file).read_text().splitlines()
+            if line.startswith('python3 "$ARENA" prepare ')
+        ]
+        self.assertTrue(examples)
+        for line in examples:
+            args = shlex.split(line)
+            self.assertEqual(args.count("--chat-lines"), 1)
+            self.assertNotIn("--no-chat-lines", args)
+        scores = (directory / "references/views.md").read_text()
+        for amount in (50, 100_000):
+            self.assertIn(f'"{amount * 10**6}"', scores)
+        orders = (directory / "references/orders.md").read_text()
+        for field in (
+            "userOrders.clientOrderId", "orderHistory.clientOrderId", "userFills.orderId",
+            "userFills.execId", "orderHistory.orderId", "`n`", "`si`",
+        ):
+            self.assertIn(field, orders)
+        for env in ("dev", "qa"):
+            for action in ("order", "cancel", "cancelByCloid"):
+                with self.assertRaisesRegex(arena.Rejected, "operation-not-allowed"):
+                    arena_api.Wire(env).call("exchange", {"action": {"type": action}})
+
     def test_read_limit_is_distinct_from_unavailable(self):
         error = arena_api.GatewayError(429, dict(code="IP_READ_LIMIT", retryAfterMs=1234), "info")
         with patch.object(self.gateway, "query", side_effect=error), patch(

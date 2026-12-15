@@ -43,8 +43,8 @@ When the user only asks for an offline demo, use `python3 "$ARENA" plan` and exp
 5. Use the returned **observeCommand** to check the original receipt. Report the states below. A lost reply never authorizes another entry.
 
 ```bash
-# Example names only. Substitute the chosen name and pass exactly one preference.
-python3 "$ARENA" prepare --env dev --name 'Luna' --no-chat-lines
+# Examples assume the owner chose reactions on. Use --no-chat-lines only for an explicit mute choice.
+python3 "$ARENA" prepare --env dev --name 'Luna' --chat-lines
 # Internal QA example, only on explicit request
 python3 "$ARENA" prepare --env qa --name 'Luna' --chat-lines
 ```
@@ -52,6 +52,7 @@ python3 "$ARENA" prepare --env qa --name 'Luna' --chat-lines
 | Launcher output | What to do |
 |---|---|
 | `arena-unavailable`, HTTP 400, `unsupported info type` | “Arena is not available on this environment yet.” Include requestId. Stop without switching networks. |
+| `read-unavailable` | Report the failed read and HTTP status. Keep the selected environment. If a submission is uncertain, observe the original receipt before taking any further action. |
 | `read-rate-limited` | Report the gateway code and retryAfterMs. Wait before repeating the read. If interrupted during enrollment, check the original receipt first. |
 | `entry-rate-limited` | Report retryAfterMs in milliseconds. After that delay the owner can rerun the exact same join command. Preserve the original profile and options. |
 | `agent-expired-review-required`, `agent-unbound-review-required` | Stop. The owner must review the original agent binding separately. Never automatically renew or replace it. |
@@ -77,6 +78,10 @@ OWNER_ADDRESS is the public main wallet, never an agent, sub-account or numeric 
 - Match originalIdMatch and mainAddressMatch to `matched` before attributing a saved receipt. In test, registrationId in observe is the claim requestId. Report state and fundingState independently.
 - Formal needs **registered**, **confirmed** funding and **applied** HP initialization. Also check agentBinding.state and validUntilMs. A registration alone grants no permission to trade. For pending results check once more after 5 seconds, then report unresolved.
 - Keep arenaStatus.hp and gatewayQuota separate. Null means unknown. A projected quota cannot establish initialization or a revival.
+
+## Orders and fills
+
+For questions about order fields, cancellation, market enrollment, HTTP 202 or missing fills, see [order and fill reconciliation](references/orders.md). The examples describe the gateway API. The launcher has no trading commands. Entry does not authorize trading. Keep Dev and QA separate throughout.
 
 ## Spectator and settings shortcuts
 
