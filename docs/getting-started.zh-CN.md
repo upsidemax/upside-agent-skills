@@ -23,7 +23,7 @@
 | **主网 Mainnet**（默认） | `https://upsidemax.xyz` | `9788` | 真实资金 |
 | Devnet | `https://dev.upsidemax.xyz` | `9767` | 测试用 —— 设 `UPSIDE_BASE_URL` |
 
-两个环境注册都需要邀请码。新账户余额为 0，注资后才能交易。
+仅主网注册需要邀请码。新账户余额为 0，注资后才能交易。
 
 ## 前置要求
 
@@ -65,7 +65,7 @@ python3 -m venv .venv && source .venv/bin/activate && ./install.sh
 | `mo=0` | **DexLedger**（链上通用账本） | ❌ |
 | `MO=1` | **Market #1**（锁作合约保证金） | ✅ |
 
-从 `mo=0 → MO=1`：先 `enrollUserToMarketOwner`，再 `lockCollateral`。
+从 `mo=0 → MO=1`：先 `enrollUserToMarketDeployer`，再 `lockCollateral`。
 
 类比：`mo=0` 是你的银行账户；`MO=1` 是你转到券商保证金账户里的钱。
 
@@ -80,7 +80,7 @@ python3 -m venv .venv && source .venv/bin/activate && ./install.sh
 
 每个账户有一个 **master 私钥**（完整权限：交易 / 存取款 / 授权 agent）。
 
-master 可选地授权最多 4 把 **agent 私钥**（1 个匿名 + 3 个具名）。agent 能替 master 交易，但**不能**存取款或授权其他 agent。适合部署机器人：master 离线保管，agent 挂在服务器上跑。
+主账户可授权 1 个匿名代理和 3 + max(0, 子账户数 − 2) 个具名代理。
 
 第一次用不需要 agent，master 一把钥匙就能完成全部操作。
 
@@ -94,6 +94,8 @@ master 可选地授权最多 4 把 **agent 私钥**（1 个匿名 + 3 个具名�
 Domain：`{name: "Exchange", version: "1", chainId, verifyingContract: 0x0}` —— 主网 chainId `9788`，Devnet `9767`，两条路径都用它。
 
 `examples/common.py` 都封装好了。除非要用别的语言写客户端，否则不用碰底层签名 —— 完整 spec + 参考实现见 [../skills/upside-onboarding/_shared/signing.md](../skills/upside-onboarding/_shared/signing.md)。
+
+Typed 签名首字段为 upsideChain，主网填 Mainnet，Devnet 填 Testnet。Agent 路径省略该字段。
 
 ## 第 1 步：注册账户
 
@@ -114,7 +116,7 @@ python3 examples/01_register.py
 
 ### 为什么需要邀请码？
 
-主网和 Devnet 注册都需要邀请码。请向 UpsideMAX 团队申请，并通过 `UPSIDE_INVITE_CODE` 环境变量设置。邀请码放在 envelope 层（**不是** action 里）；`common.py` 会自动处理。
+仅主网注册需要邀请码。请向 UpsideMAX 团队申请，并通过 `UPSIDE_INVITE_CODE` 环境变量设置。邀请码放在 envelope 层（**不是** action 里）；`common.py` 会自动处理。
 
 ## 第 2 步：为账户注资
 
@@ -138,7 +140,7 @@ python3 examples/03_check_balance.py 26
 # 用 common.py 的一行调用
 from common import send_exchange, require_user_wallet
 pk, _, _ = require_user_wallet()          # 从 .env 读 USER_PRIVATE_KEY
-send_exchange(pk, {"type":"enrollUserToMarketOwner","marketDeployerId":1})
+send_exchange(pk, {"type":"enrollUserToMarketDeployer","marketDeployerId":1})
 send_exchange(pk, {"type":"lockCollateral","marketDeployerId":1,"coinId":1,"amount":"1000000000000"})
 ```
 
@@ -150,42 +152,20 @@ python3 examples/04_market_info.py 1
 
 关键看 `priceReady`：
 - `true` → 合约就绪，下单能真的成交。
-- `false` → 合约存在但撮合引擎不接单。下单会返 `202 accepted` 但静默丢弃。
+- `false` → 暂停下单。
 
 若 `priceReady: false`，等就绪或换个合约。
 
 ## 第 5 步：下单
 
-```bash
-python3 examples/05_place_order.py 1 100 1 buy
-```
-
-参数：
-- （签名私钥从 `.env` 读取 —— 不要放在命令行里）
-- `1` — contractId（跑 `11_show_configs.py` 看所有合约）
-- `100` — 限价
-- `1` — 数量
-- `buy` — 方向
-
-返回：
-```
-http 202
-body {"status":"accepted","response":{"type":"order","data":{"count":1}}}
-```
-
-`202 accepted` 表示 HTTP 层收下了。等 1-2 秒确认订单真的挂进 orderbook：
+确认环境、账户、可用保证金和订单参数。用 configs 的 priceScale 和 qtyScale 换算价格和数量，按 tickSize 和 stepSize 对齐。以下命令会发送真实订单，请先替换参数。
 
 ```bash
-python3 examples/06_cancel_order.py list 26
+python3 examples/05_place_order.py "$CONTRACT_ID" "$RAW_PRICE" "$RAW_SIZE" buy
+python3 examples/06_cancel_order.py list "$USER_ACCOUNT_ID"
 ```
 
-看到 `status: Open` 的订单，说明成功挂上了。
-
-如果 `userOrders` 返回 0 但 HTTP 是 202，那撮合引擎静默丢弃了。常见原因：
-- `priceReady: false`（看第 4 步）
-- 价格超出 price-band（跟 markPx 差太远）
-- 保证金不够（看第 3 步）
-- reduce-only 但没有对应仓位
+示例使用 sync=true。即使 HTTP 200，也要逐项检查 response.data.statuses 中的 resting、filled 或 errorCode。HTTP 202 只表示受理。超时后先查 orderHistory 和 userFills，避免重复提交。市价单也必须传 p 作为成交价格界限。
 
 ## 第 6 步：撤单
 
@@ -221,7 +201,7 @@ python3 examples/06_cancel_order.py cancel-all 1
 
 1. **`inviteCode required`** —— 您把它放到了 `action` 里，它应位于 envelope 层。
 2. **balance 字段全是 `null`** —— 您使用了 `marketOwnerId`，应使用 `marketDeployerId`。
-3. **订单返 202 但查不到** —— 检查合约的 `priceReady`。
+3. HTTP 202 → orderUpdates / orderHistory / userFills.
 
 ## 术语中英对照
 

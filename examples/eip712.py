@@ -9,7 +9,7 @@ verifyingContract=0x0). The chainId depends on the environment — 9788 on Mainn
 * **Agent path** (trading / programmatic, most actions): the whole canonical action
   is folded into one ``actionHash`` carried by ``Agent(string source, bytes32 actionHash)``.
 * **Typed path** (fund / permission actions): a per-action field-level EIP-712 struct.
-  Covers registerAccount / approveAgent / revokeAgent / lockCollateral /
+  Includes registerAccount / approveAgent / revokeAgent / lockCollateral /
   unlockCollateral / transferBetweenDeployers.
 
 Field encoding: string -> keccak256(utf8); address -> 20 bytes left-padded to 32;
@@ -57,55 +57,62 @@ def _str(s) -> bytes:
     return keccak(str(s).encode())
 
 
-# type-string + field-encoder for each typed action (nonce appended by builder)
+# Field order and widths are part of the EIP-712 type hash.
 _TYPED = {
-    "registerAccount": (
-        b"RegisterAccount(address address,uint64 nonce)",
-        lambda a, n: [_addr(a.get("address")), _uint(n)],
-    ),
-    "approveAgent": (
-        b"ApproveAgent(address agentAddress,string agentName,uint64 validUntil,uint64 nonce)",
-        lambda a, n: [_addr(a.get("agentAddress")), _str(a.get("agentName")),
-                      _uint(a.get("validUntil")), _uint(n)],
-    ),
-    "revokeAgent": (
-        b"RevokeAgent(address agentAddress,uint64 nonce)",
-        lambda a, n: [_addr(a.get("agentAddress")), _uint(n)],
-    ),
-    "lockCollateral": (
-        b"LockCollateral(uint32 marketDeployerId,uint32 coinId,string amount,uint64 nonce)",
-        lambda a, n: [_uint(a["marketDeployerId"]), _uint(a["coinId"]),
-                      _str(a.get("amount")), _uint(n)],
-    ),
-    "unlockCollateral": (
-        b"UnlockCollateral(uint32 marketDeployerId,uint32 coinId,string amount,uint64 nonce)",
-        lambda a, n: [_uint(a["marketDeployerId"]), _uint(a["coinId"]),
-                      _str(a.get("amount")), _uint(n)],
-    ),
-    "transferBetweenDeployers": (
-        b"TransferBetweenDeployers(uint32 fromMarketDeployerId,uint32 toMarketDeployerId,"
-        b"uint32 coinId,string amount,uint64 nonce)",
-        lambda a, n: [_uint(a["fromMarketDeployerId"]), _uint(a["toMarketDeployerId"]),
-                      _uint(a["coinId"]), _str(a.get("amount")), _uint(n)],
-    ),
+    "registerAccount": "RegisterAccount(string upsideChain,address address,uint64 nonce)",
+    "approveAgent": "ApproveAgent(string upsideChain,address agentAddress,string agentName,uint64 validUntil,uint64 nonce)",
+    "revokeAgent": "RevokeAgent(string upsideChain,address agentAddress,uint64 nonce)",
+    "lockCollateral": "LockCollateral(string upsideChain,uint32 marketDeployerId,uint32 coinId,string amount,uint64 nonce)",
+    "unlockCollateral": "UnlockCollateral(string upsideChain,uint32 marketDeployerId,uint32 coinId,string amount,uint64 nonce)",
+    "transferBetweenDeployers": "TransferBetweenDeployers(string upsideChain,uint32 fromMarketDeployerId,uint32 toMarketDeployerId,uint32 coinId,string amount,uint64 nonce)",
+    "createSubAccount": "CreateSubAccount(string upsideChain,uint64 nonce)",
+    "transferMasterToSub": "TransferMasterToSub(string upsideChain,address subAddress,uint32 marketDeployerId,uint32 coinId,string amount,uint64 nonce)",
+    "transferSubToMaster": "TransferSubToMaster(string upsideChain,address subAddress,uint32 marketDeployerId,uint32 coinId,string amount,uint64 nonce)",
+    "createVaultSubAccount": "CreateVaultSubAccount(string upsideChain,address vaultAddress,uint64 nonce)",
+    "transferVaultToSub": "TransferVaultToSub(string upsideChain,address vaultAddress,address subAddress,uint32 marketDeployerId,uint32 coinId,string amount,uint64 nonce)",
+    "transferSubToVault": "TransferSubToVault(string upsideChain,address vaultAddress,address subAddress,uint32 marketDeployerId,uint32 coinId,string amount,uint64 nonce)",
+    "lpDeposit": "LpDeposit(string upsideChain,address vaultAddress,string amount,uint64 nonce)",
+    "lpWithdraw": "LpWithdraw(string upsideChain,address vaultAddress,string amount,uint64 nonce)",
+    "lpRefinance": "LpRefinance(string upsideChain,address vaultAddress,address mmAddress,string principal,uint32 rateBps,string firstLoss,uint32 marginCallRatioBps,uint32 liquidationRatioBps,string expectedPrincipal,uint64 nonce)",
+    "approveMmApplication": "ApproveMmApplication(string upsideChain,address vaultAddress,address mmAddress,string applicationId,uint64 nonce)",
+    "rejectMmApplication": "RejectMmApplication(string upsideChain,address vaultAddress,address mmAddress,string applicationId,uint64 nonce)",
+    "mmDeposit": "MmDeposit(string upsideChain,address vaultAddress,string amount,uint64 nonce)",
+    "mmWithdraw": "MmWithdraw(string upsideChain,address vaultAddress,string amount,string principalAmount,uint64 nonce)",
+    "mmTransferToLp": "MmTransferToLp(string upsideChain,address vaultAddress,string amount,uint64 nonce)",
+    "vaultDeposit": "VaultDeposit(string upsideChain,address vaultAddress,string amount,uint64 nonce)",
+    "vaultRedeem": "VaultRedeem(string upsideChain,address vaultAddress,string shares,uint64 nonce)",
 }
 
 
-# Defaults for optional fields in typed actions. Server requires these fields
-# to be PRESENT in the wire JSON — missing them causes signature recovery
-# failure (server's fallback encoding differs from ours). We normalize the
-# action dict in-place so the signed payload and the wire JSON match.
-_TYPED_DEFAULTS = {
-    "approveAgent": {"agentName": "", "validUntil": 0},
-}
+def _typed_hash(action, nonce, chain_id):
+    network = {MAINNET_CHAIN_ID: "Mainnet", DEVNET_CHAIN_ID: "Testnet"}.get(chain_id)
+    if not network or action.setdefault("upsideChain", network) != network:
+        raise ValueError("upsideChain must match the signing environment")
+    kind = action["type"]
+    schema = _TYPED[kind]
+    if kind == "registerAccount" and "marketDeployerId" in action:
+        schema = "RegisterAccount(string upsideChain,address address,uint32 marketDeployerId,uint64 nonce)"
+    if kind == "createVaultSubAccount" and ("name" in action or "description" in action):
+        schema = "CreateVaultSubAccount(string upsideChain,address vaultAddress,string name,string description,uint64 nonce)"
+        action.setdefault("name", "")
+        action.setdefault("description", "")
+    if kind == "approveAgent":
+        action.setdefault("agentName", "")
+        action.setdefault("validUntil", 0)
 
-
-def _normalize_typed_action(action: dict) -> None:
-    """Inject default values for optional typed-action fields, in-place."""
-    defaults = _TYPED_DEFAULTS.get(action.get("type"))
-    if defaults:
-        for key, val in defaults.items():
-            action.setdefault(key, val)
+    words = [keccak(schema.encode())]
+    for field in schema.split("(")[1][:-1].split(","):
+        typ, key = field.split()
+        value = nonce if key == "nonce" else action[key]
+        if typ.startswith("uint"):
+            if type(value) is not int or not 0 <= value < 2 ** int(typ[4:]):
+                raise ValueError(f"{key} must be a {typ} integer")
+            words.append(_uint(value))
+        elif not isinstance(value, str):
+            raise ValueError(f"{key} must be a string")
+        else:
+            words.append(_addr(value) if typ == "address" else _str(value))
+    return keccak(b"".join(words))
 
 
 def chain_id_for(base_url: str) -> int:
@@ -147,13 +154,12 @@ def eip712_digest(action: dict, nonce: int, chain_id: int) -> bytes:
     field (e.g. approveAgent without agentAddress).
     """
     action_type = action.get("type")
-    typed = _TYPED.get(action_type)
-    if typed is not None:
-        _normalize_typed_action(action)
-        type_str, build_fields = typed
-        struct_hash = keccak(keccak(type_str) + b"".join(build_fields(action, nonce)))
+    if action_type in _TYPED:
+        struct_hash = _typed_hash(action, nonce, chain_id)
+    elif "upsideChain" in action:
+        raise ValueError("Agent actions must omit upsideChain")
     else:
-        canonical = json.dumps(action, sort_keys=True, separators=(",", ":")).encode()
+        canonical = json.dumps(action, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()
         action_hash = keccak(canonical + int(nonce).to_bytes(8, "big"))
         struct_hash = keccak(keccak(_AGENT_TYPE) + keccak(SOURCE.encode()) + action_hash)
     return keccak(b"\x19\x01" + _domain_separator(chain_id) + struct_hash)

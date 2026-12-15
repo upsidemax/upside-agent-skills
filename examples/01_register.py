@@ -4,7 +4,7 @@
 
 Targets Mainnet (https://upsidemax.xyz) by default; set
 UPSIDE_BASE_URL=https://dev.upsidemax.xyz for Devnet. Registration needs an
-invitation code (UPSIDE_INVITE_CODE) on both.
+invitation code (UPSIDE_INVITE_CODE) on Mainnet only.
 
 The private key is saved to the gitignored `.env` (USER_PRIVATE_KEY) and is
 never printed — on Mainnet it controls real funds. Later scripts pick it up

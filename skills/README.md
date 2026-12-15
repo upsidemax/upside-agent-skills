@@ -8,7 +8,7 @@ Each subdirectory is one skill: `SKILL.md` is the main entry with frontmatter; `
 | [upside-onboarding](upside-onboarding/SKILL.md) | user has no account or 0 balance |
 | [upside-trading](upside-trading/SKILL.md) | user wants prices, orders, or cancels |
 | [upside-websocket](upside-websocket/SKILL.md) | user wants a live stream |
-| [upside-advanced](upside-advanced/SKILL.md) | agent bots, TP/SL, or a numeric error the user can't decode |
+| [upside-advanced](upside-advanced/SKILL.md) | sub-accounts, vaults, chain queries, agent bots, TP/SL, or a numeric error the user can't decode |
 
 ## Common shared references
 

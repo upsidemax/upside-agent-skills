@@ -33,15 +33,15 @@ A global `--lang en|zh` (or env `UPSIDE_LANG`) switches the output language.
 | Command | Flags (defaults) | Does | Key output |
 | --- | --- | --- | --- |
 | `menu` | — | Flow list + session summary (orders/positions) | menu |
-| `full` | `--contract` `--price` `--size` | account → balance (stops if zero) → limit buy 20% below mark at the minimum order value → cancel it | `✓ Order submitted…` + `✓ Cancelled…` |
+| `full` | `--contract` `--price` `--size` | Post-only buy at 80% of mark by default. Can fill after resting. | Only cancel this submission’s resting ID |
 | `register` | — | new wallet → `registerAccount` → one balance check (zero → Devnet: contact the team; Mainnet: deposit) | `🎉 Account created` + balance line |
-| `order` | `--side buy` `--price <mark>` `--size 1` `--contract <auto>` `--tif Gtc` `--show-code` `--again` | auto-registers, places a limit order, detects fill vs resting | `✓ Order placed…` → `🎯 filled` / resting id |
+| `order` | `--side buy` `--size 1` `--contract <auto>` `--price` `--tif Gtc` `--show-code` `--again` | Without price sends a market IOC bounded by the mark. With price sends a limit order. | synchronous result or unresolved status |
 | `close` | — | reduce-only opposite order to flatten each open position | `✓ Sent close…` + remaining count |
 | `status` | — | Balance + positions | balance + positions |
 | `positions` | — | Positions + all collateral balances | positions + balances |
 | `orders` | — | Active orders from `userOrders` | `#id Buy/Sell size contract @ price (status)` |
-| `cancel` | `--oid N` \| `--all` | Cancels first / specific / all open orders | `✓ Cancelled order #N` |
-| `ws` | `channel` `--asset 1` `--interval 1m` `--duration 15` | Subscribes + **pretty-prints** (📖 book / 🟢🔴 trades / 🕯 candle / 🔔 orders) | formatted stream |
+| `cancel` | `--oid N` \| `--all` | Cancels specific / all open orders | `✓ Cancelled order #N` |
+| `ws` | `channel` `--asset 1` `--interval 1m` `--duration 15` | Subscribes + **pretty-prints** (📖 book / 🟢🔴 trades / 🕯 candle / quotes) | formatted stream |
 | `ticker` | `--contract <auto>` `--duration 15` | Compact live mark/bid/ask via `l2Book` | rolling price line |
 | `explain` | `<topic>` | Plain-language concept (perp/leverage/limit/market/margin/funding/mark/tif) | one-liner |
 | `tour` | — | Narrated 5-step walkthrough, then runs `full` | narration + full |
@@ -53,16 +53,14 @@ A global `--lang en|zh` (or env `UPSIDE_LANG`) switches the output language.
 
 ## Behaviors worth knowing
 
-- **Async order response.** `order` returns `{"status":"accepted","response":{"type":"order","data":{"count":1}}}`.
-  There is no `oid` in that body; the script resolves the order id from a
-  follow-up `userOrders` query.
+- **Synchronous orders.** Read response.data.statuses[0]. Only resting.oid can authorize the demo cancellation. A 202 or timeout requires reconciliation.
 - **`priceReady=false`.** The contract has no usable price yet; `full` stops and
   asks for another contract.
 - **Zero balance.** A new account is empty on every environment. The script stops
   — Devnet: contact the UpsideMAX team for Devnet funds; Mainnet: deposit funds into
   the account. No polling, no re-registering.
 - **Funding layer.** Only MO=1 cross collateral can trade. Funds at mo=0 (chain
-  level) need an `enrollUserToMarketOwner` + `lockCollateral` migration — route to
+  level) need an `enrollUserToMarketDeployer` + `lockCollateral` migration — route to
   `upside-onboarding`.
 - **WS 403.** Handshakes without a `User-Agent` are refused; the script sends a
   `User-Agent` and an `Origin` matching the base URL.

@@ -32,7 +32,7 @@ def main():
         sys.exit(2)
     if mo1 == 0:
         print("\n⚠  Funds are at the chain level only. Move them into Market Deployer #1 as margin")
-        print("   (enrollUserToMarketOwner + lockCollateral) before placing orders.")
+        print("   (enrollUserToMarketDeployer + lockCollateral) before placing orders.")
         return
     print("\n✓ Account has margin — ready to trade.")
 

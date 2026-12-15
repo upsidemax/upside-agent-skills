@@ -15,14 +15,14 @@ Read `userAccount` to inspect balance, positions, and account config. Read-only;
    - `MO=1` `crossCollaterals` — funds locked as margin for Market #1 (can back orders)
 4. **Render the Balance Summary template** to the user.
 5. **Route on outcome**:
-   - `MO=1 crossCollateral > 0` → user is ready to trade. Route to [`../../upside-trading/SKILL.md`](../../upside-trading/SKILL.md).
+   - `sufficient marginAvailableForOrder` → user is ready to trade. Route to [`../../upside-trading/SKILL.md`](../../upside-trading/SKILL.md).
    - Only `mo=0` has funds → suggest `lockCollateral` to migrate.
    - Both 0 → the account is not funded yet; see [funding](funding.md). Do not re-register.
 
 ## Query
 
 ```json
-{"type": "userAccount", "accountId": "<aid>", "marketDeployerId": <0 or N>}
+{"type": "userAccount", "accountId": "<aid>", "marketDeployerId": 1}
 ```
 
 **Critical**: the field name is `marketDeployerId`. See [the `marketDeployerId` field](#the-marketdeployerid-field).
@@ -50,8 +50,8 @@ Balance and account queries select which layer to read via the `marketDeployerId
 
   "marginShareType": "Unified",
   "depositNonce": "1",
-  "takerOverrideBps": -32768,
-  "makerOverrideBps": -32768,
+  "takerOverrideFee": null,
+  "makerOverrideFee": null,
 
   "crossCollaterals":    [{"coinId":1,"amount":"1000000000000"}],
   "isolatedCollaterals": [],
@@ -69,16 +69,16 @@ Field-by-field:
 | `crossEquity` | total value in this market (raw units of `settleCoin`) |
 | `orderFrozen` | margin locked by open orders (increases when order enters book) |
 | `orderLoss` | unrealized loss on open orders |
-| `marginAvailable` | `crossEquity - orderFrozen - positionIM` — what's free right now |
+| `marginAvailable` | `crossEquity - orderFrozen - orderLoss` — what's free right now |
 | `marginAvailableForOrder` | same as above minus reserves; use this to check before placing an order |
 | `totalPositionIM` | initial margin needed for currently-open positions |
 | `crossPositionMM` | maintenance margin (liquidation threshold) |
 | `marginShareType` | `Unified` (single cross pool) or `Portfolio` (per-group pools) |
-| `depositNonce` | monotonic; `0` = never received funds |
-| `takerOverrideBps` / `makerOverrideBps` | `-32768` sentinel = "no override" |
+| `depositNonce` | next deposit sequence number |
+| `takerOverrideFee` / `makerOverrideFee` | null means no override. Read effectiveTakerFee and effectiveMakerFee and divide by feePrecision |
 | `crossCollaterals` | list of `{coinId, amount}` cross-margin balances |
 | `isolatedCollaterals` | per-position isolated margin (rare) |
-| `chainBalances` | always `[]` at MO≥1 view; query with `marketDeployerId: 0` |
+| `chainBalances` | deduplicate by coin and read with `marketDeployerId: 0` |
 | `positions` | open positions in this market |
 | `portfolioGroups` | non-empty only when `marginShareType: "Portfolio"` |
 
@@ -94,12 +94,11 @@ Field-by-field:
   "crossCollaterals":    [],
   "isolatedCollaterals": [],
   "positions":           [],
-  "depositNonce":        "1",
-  // most numeric fields are 0 at mo=0
+  "depositNonce":        "1"
 }
 ```
 
-`chainBalances` at mo=0 is the DexLedger ledger. To trade, you must migrate to MO=N via `enrollUserToMarketOwner` + `lockCollateral`.
+`chainBalances` at mo=0 is the DexLedger ledger. To trade, you must migrate to MO=N via `enrollUserToMarketDeployer` + `lockCollateral`.
 
 ## Template — Balance Summary
 
@@ -126,7 +125,7 @@ Needs migration (mo=0 only):
   Market #1 margin:        0 USDT
 
   To trade, migrate mo=0 → MO=1:
-    1. enrollUserToMarketOwner (marketDeployerId=1)
+    1. enrollUserToMarketDeployer (marketDeployerId=1)
     2. lockCollateral (marketDeployerId=1, coinId=1, amount=…)
 ```
 
@@ -159,8 +158,8 @@ Follow [_shared/amount-display.md](../_shared/amount-display.md) for how to rend
 | symptom | cause | fix |
 |---|---|---|
 | All fields `null` | wrong field name in the query | use `marketDeployerId` |
-| `chainBalances: []` but `depositNonce > 0` | funds landed in MO=1 (not mo=0) | query with `marketDeployerId: 1` |
-| `crossCollaterals: []` but `depositNonce > 0` | funds landed in mo=0 | query with `marketDeployerId: 0` |
+| Empty chain balance | check collateral and funding flows | query the target deployer |
+| Empty cross collateral | check chain balances and enrollment | query marketDeployerId 0 |
 | Response for a non-existent `aid` — default empty struct | not a 404 error | attempt `registerAccount` to distinguish "unregistered" from "registered-but-empty" |
 
 ## See also

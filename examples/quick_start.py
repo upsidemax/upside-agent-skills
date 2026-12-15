@@ -7,10 +7,10 @@ UPSIDE_BASE_URL=https://dev.upsidemax.xyz to run it on Devnet.
 
 Flow:
   1. Load your wallet from `.env`, or generate one, register it (invitation
-     code required) and save it to `.env` — the private key is never printed
+     code required on Mainnet) and save it to `.env` — the private key is never printed
   2. Check the balance; a new account has a zero balance, so the script stops
      here and asks you to fund the account first
-  3. Place a small limit order well below the market (it rests, does not fill)
+  3. Place a small limit order well below the market (post-only, may fill after resting)
   4. Query userOrders
   5. Cancel the open order
 
@@ -26,7 +26,7 @@ import requests
 from common import (
     BASE_URL, FUNDING_HINT,
     new_wallet, load_user_wallet, save_wallet,
-    send_exchange, info, register_account, get_balance, format_amount,
+    send_exchange, single_status, info, register_account, get_balance, format_amount,
     get_contract, get_settle_coin, configs,
 )
 
@@ -64,7 +64,7 @@ def main():
         return
     if mo1 == 0:
         print("    ! no MO=1 margin — cannot place orders. Move the chain-level funds in with:")
-        print("        enrollUserToMarketOwner + lockCollateral")
+        print("        enrollUserToMarketDeployer + lockCollateral")
         return
 
     # ── 3. Market info ──────────────────────────────────
@@ -75,17 +75,20 @@ def main():
     print(f"\n[3] Market state for contractId={CONTRACT_ID} ({cname}, settle={settle_name})")
     ms = info({"type": "marketState", "asset": str(CONTRACT_ID)})
     print(f"    markPx={ms.get('markPx')}  oraclePx={ms.get('oraclePx')}  priceReady={ms.get('priceReady')}")
-    if not contract or not ms.get("priceReady"):
+    if not contract or contract.get("status") != "Active" or not ms.get("priceReady"):
         print("    ⚠  contract not found or priceReady=false — pick another contract (CONTRACT_ID) and re-run.")
         return
 
     # ── 3. Place order ──────────────────────────────────
-    # Raw integers: 20% below mark rests without filling; size is the smallest
+    # Raw integers: aim to rest 20% below mark; size is the smallest
     # whole step whose notional (price x size x notionalScaleMultiplier) reaches
     # the minimum order value.
     tick, step = int(contract["tickSize"]), int(contract["stepSize"])
     mult = int(contract["notionalScaleMultiplier"])
     price = (int(ms["markPx"]) * 80 // 100) // tick * tick
+    if price <= 0:
+        print("No valid tick below mark.")
+        return
     need = -(-int(configs()["minNotionalValue"]) // (price * mult)) or 1
     PRICE, SIZE = str(price), str(-(-need // step) * step)
     print(f"\n[3] Place limit buy: contract={CONTRACT_ID} price={PRICE} size={SIZE} (raw)")
@@ -98,11 +101,16 @@ def main():
             "p": PRICE,
             "s": SIZE,
             "r": False,            # reduce-only
-            "t": {"limit": {"tif": "Gtc"}},
+            "t": {"limit": {"tif": "Alo"}},
         }],
-    })
+    }, sync=True)
     print(f"    order http={code}  resp={r.get('status')} {r.get('response', {}).get('data', {})}")
 
+    result = single_status(code, r)
+    oid = result.get("resting", {}).get("oid") if isinstance(result, dict) else None
+    if not oid:
+        print("No confirmed resting order. Reconcile the result before retrying.")
+        return
     # give backend a moment
     time.sleep(2)
 
@@ -114,11 +122,13 @@ def main():
         print(f"    id={o.get('id')} status={o.get('status')} price={o.get('price')} size={o.get('size')} side={o.get('orderSide')}")
 
     # ── 5. Cancel ───────────────────────────────────────
-    if orders:
-        oid = int(orders[0].get("id", 0))
+    if any(str(o.get("id")) == str(oid) and o.get("contractId") == CONTRACT_ID for o in orders):
         print(f"\n[5] Cancel oid={oid}")
-        code, r = send_exchange(pk, {"type": "cancel", "cancels": [{"a": CONTRACT_ID, "o": oid}]})
+        code, r = send_exchange(pk, {"type": "cancel", "cancels": [{"a": CONTRACT_ID, "o": int(oid)}]}, sync=True)
         print(f"    cancel http={code}  {r.get('response', {}).get('data', {})}")
+        if single_status(code, r) != "success":
+            print("Cancellation unconfirmed. Check orderHistory.")
+            return
     else:
         print(f"\n[5] Nothing to cancel — check the order response above.")
 
@@ -132,5 +142,5 @@ if __name__ == "__main__":
         main()
     except requests.exceptions.RequestException as e:
         print(f"\n✗ Network error reaching {BASE_URL} — it may be a temporary blip.")
-        print(f"  Run this again in a moment.  ({type(e).__name__})")
+        print(f"  Reconcile account and order state before retrying.  ({type(e).__name__})")
         sys.exit(1)

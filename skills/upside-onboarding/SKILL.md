@@ -19,7 +19,7 @@ metadata:
 
 # UpsideMAX Onboarding
 
-First-time flow: wallet generation → registration (with an invitation code) → balance check → funding. Targets **Mainnet** (`https://upsidemax.xyz`, real funds) by default; Devnet (`https://dev.upsidemax.xyz`) via `UPSIDE_BASE_URL`. A new account starts with a zero balance on both.
+First-time flow: wallet generation → registration (invitation required on Mainnet) → balance check → funding. Targets **Mainnet** (`https://upsidemax.xyz`, real funds) by default; Devnet (`https://dev.upsidemax.xyz`) via `UPSIDE_BASE_URL`. A new account starts with a zero balance on both.
 
 ## Intent Routing
 
@@ -27,6 +27,7 @@ Match the user's intent to a row and **open that row's linked file first** — i
 
 | User Intent | Reference |
 | --- | --- |
+| accountByAddress / userMarketDeployers / 查账户地址 | [API index](../upside-advanced/references/api-index.md#info) |
 | register / create account / sign up / new account / 注册 / 开户 | [register](references/register.md) |
 | balance is zero / fund my account / where's my USDC / 余额为零 / 怎么入金 | [funding](references/funding.md) |
 | check balance / show my funds / verify balance / 查余额 / 我有多少 USDT / 我有多少 USDC | [query-account](references/query-account.md) |
@@ -46,7 +47,7 @@ Every write is signed by the wallet's own key. Wrong signature = HTTP 401. See s
 
 ## Confirming Response
 
-`registerAccount` is idempotent and safe — **skip** the Confirming gate. Any downstream state-change (order, agent grant, lockCollateral) goes through [_shared/confirming-response.md](_shared/confirming-response.md).
+Use accountByAddress for lookups. Register only at the user’s request. Follow [confirmation](_shared/confirming-response.md) for subsequent writes.
 
 ## Security & Global Notes
 
@@ -54,7 +55,7 @@ Read [_shared/security.md](_shared/security.md) once at session start. Onboardin
 
 - **Never** ask the user to paste a private key into chat — tell them to run `python3 examples/01_register.py` locally.
 - **Never** echo a private key. The scripts save it to the local `.env` (mode 600) and print only the address; point the user at that file to back it up.
-- **Never** treat `depositNonce = 0` as "no account" — it just means "no funds yet". Distinguish by attempting `registerAccount` (returns 409 for existing).
+- Resolve an address with `accountByAddress`. A zero depositNonce does not establish registration status.
 - **Never** promise funds after registration — a new account is empty until the user funds it.
 
 ## Amount Display Rules
@@ -70,8 +71,8 @@ Follow [_shared/amount-display.md](_shared/amount-display.md). Quick reference:
 
 1. **`inviteCode` goes at envelope level**, not inside `action`. Wrong placement returns `inviteCode required`. See [_shared/signing.md](_shared/signing.md#envelope-shape).
 2. **Balance queries use `marketDeployerId`**. See [references/query-account.md](references/query-account.md#the-marketdeployerid-field).
-3. **Funds sit in one of two layers** (mo=0 or MO=1). Only MO=1 can trade — use `enrollUserToMarketOwner` + `lockCollateral` to migrate mo=0 → MO=1. See [references/funding.md](references/funding.md#where-funds-sit).
+3. Check enrollment via userMarketDeployers before moving chain funds to a Market Deployer. See [funding](references/funding.md#where-funds-sit).
 
 ## Once done
 
-When the user has `depositNonce ≥ 1` AND `MO=1 crossCollateral > 0`, they're ready to trade. Route to [`../upside-trading/SKILL.md`](../upside-trading/SKILL.md).
+Once the target Market Deployer has sufficient marginAvailableForOrder, route to [trading](../upside-trading/SKILL.md).

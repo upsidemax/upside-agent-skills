@@ -9,7 +9,7 @@ Output is written for a person trying the product, not a debug log.
 Targets Devnet (https://dev.upsidemax.xyz, chainId 9767) by default. Set
 UPSIDE_BASE_URL=https://upsidemax.xyz to run it on Mainnet (real funds). The
 other skills and examples default to Mainnet; this launcher alone defaults to
-Devnet. Registration needs an invitation code (UPSIDE_INVITE_CODE) on both; a
+Devnet. Registration needs an invitation code (UPSIDE_INVITE_CODE) on Mainnet; a
 new account starts with a zero balance and must be funded before it can trade.
 
 A session wallet is persisted per environment to ~/.upside_test.<host>.json
@@ -28,7 +28,7 @@ import json
 import os
 import sys
 import time
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal
 from pathlib import Path
 
 # Reuse the helpers in examples/ (common.py imports eip712 by name,
@@ -63,8 +63,8 @@ try:
     import requests
     from eth_keys import keys
     from common import (
-        BASE_URL, WS_URL, INVITE_CODE, FUNDING_HINT,
-        new_wallet, send_exchange, sign_envelope, info, register_account,
+        BASE_URL, DEVNET_BASE_URL, WS_URL, INVITE_CODE, FUNDING_HINT,
+        new_wallet, send_exchange, single_status, info, register_account,
         get_balance, get_all_balances, format_amount, get_contract, configs,
     )
 except ModuleNotFoundError as e:
@@ -179,22 +179,28 @@ def _best(cid):
 
 def _scales(cid):
     """(priceScale, qtyScale, tickSize, stepSize) for a contract, from configs.
-    Falls back to a common shape only if configs is unreachable."""
+    Missing or invalid precision must stop submission."""
     c = get_contract(cid) or {}
-    return (int(c.get("priceScale", 2)), int(c.get("qtyScale", 4)),
-            int(c.get("tickSize", 1)), int(c.get("stepSize", 1)))
+    if any(c.get(k) is None for k in ("priceScale", "qtyScale", "tickSize", "stepSize")):
+        raise SystemExit(f"Missing configs for contract {cid}")
+    return int(c["priceScale"]), int(c["qtyScale"]), int(c["tickSize"]), int(c["stepSize"])
+
+
+def _to_raw(display, scale, increment):
+    raw = Decimal(str(display)) * (10 ** scale)
+    if not raw.is_finite() or raw <= 0 or increment <= 0 or raw % increment:
+        raise SystemExit(f"Expected a positive multiple of {Decimal(increment) / (10 ** scale)}")
+    return int(raw)
 
 
 def _px_to_raw(display, cid):
     ps, _, tick, _ = _scales(cid)
-    raw = int((Decimal(str(display)) * (10 ** ps)).to_integral_value(rounding=ROUND_HALF_UP))
-    return max(tick, raw - raw % tick)            # snap to a tickSize multiple
+    return _to_raw(display, ps, tick)
 
 
 def _sz_to_raw(display, cid):
     _, qs, _, step = _scales(cid)
-    raw = int((Decimal(str(display)) * (10 ** qs)).to_integral_value(rounding=ROUND_HALF_UP))
-    return max(step, raw - raw % step)            # snap to a stepSize multiple
+    return _to_raw(display, qs, step)
 
 
 def _px_from_raw(raw, cid):
@@ -213,7 +219,7 @@ def _sz_from_raw(raw, cid):
 
 
 def do_register():
-    if not INVITE_CODE:
+    if BASE_URL != DEVNET_BASE_URL and not INVITE_CODE:
         print(L("✗ No invitation code set. Request one from the UpsideMAX team, then set it and retry:",
                 "✗ 未设置邀请码。请向 UpsideMAX 团队索取,设置后重试:"))
         print("    export UPSIDE_INVITE_CODE=<your-code>")
@@ -240,9 +246,9 @@ def _funding_status(aid):
         print(L(f"💰 {format_amount(mo1)} available to trade.", f"💰 {format_amount(mo1)} 可交易。"))
     elif mo0 > 0:
         print(L(f"💰 {format_amount(mo0)} is at the chain level and not tradeable yet — move it in as margin "
-                "(enrollUserToMarketOwner + lockCollateral).",
+                "(enrollUserToMarketDeployer + lockCollateral).",
                 f"💰 {format_amount(mo0)} 在链上账本层、暂不可交易 —— 需先转入为保证金"
-                "（enrollUserToMarketOwner + lockCollateral）。"))
+                "（enrollUserToMarketDeployer + lockCollateral）。"))
     else:
         print(L("⚠  " + FUNDING_HINT,
                 "⚠  账户余额为 0。" + ("请先向账户充值，然后重试。" if _HOST == "upsidemax.xyz"
@@ -422,16 +428,6 @@ def cmd_positions():
         print(L("Balances  ", "余额  ") + ", ".join(format_amount(r["raw"], r) for r in tradeable))
 
 
-def _print_code(action, aid_pk):
-    """Show the exact signed request that performed an action (idea: bridge to integration)."""
-    env = sign_envelope(aid_pk, dict(action))
-    print(L("\n   ── the signed request that did this (POST /exchange) ──",
-            "\n   ── 刚才这笔操作的签名请求（POST /exchange）──"))
-    print("   " + json.dumps(env, separators=(",", ":"))[:600])
-    print(L("   Reproduce it: examples/common.py → send_exchange(pk, action). See examples/05_place_order.py.",
-            "   复现方式:examples/common.py → send_exchange(pk, action)。参考 examples/05_place_order.py。"))
-
-
 def cmd_order(side="buy", price=None, size="1", contract=None, tif="Gtc",
               show_code=False, again=False):
     pk, _, aid = ensure_account()
@@ -444,44 +440,45 @@ def cmd_order(side="buy", price=None, size="1", contract=None, tif="Gtc",
         contract, _ = pick_contract()
     cname = _contract_name(contract)
     verb = L("Buy", "买") if side == "buy" else L("Sell", "卖")
-    is_market = price is None   # no explicit price → a market (current-price) order
+    is_market = price is None
+    state = info({"type": "marketState", "asset": str(contract)})
+    if not state.get("priceReady") or (get_contract(contract) or {}).get("status") != "Active":
+        print(L("Market unavailable.", "市场暂不可交易。"))
+        return
     if is_market:
+        # Zero extra slippage beyond the mark, rounded inward to a valid tick.
+        tick = _scales(contract)[2]
+        mark = int(state["markPx"])
+        cap = mark // tick * tick if side == "buy" else -(-mark // tick) * tick
+        if cap <= 0:
+            return
         order_obj = {"a": contract, "b": side == "buy", "s": str(_sz_to_raw(size, contract)),
-                     "r": False, "t": {"market": {}}}
-        pricetxt = L("at market", "市价")
+                     "p": str(cap), "r": False, "t": {"market": {}}}
+        pricetxt = L("at market, bounded by mark", "市价，限价为标记价")
     else:
         order_obj = {"a": contract, "b": side == "buy",
                      "p": str(_px_to_raw(price, contract)), "s": str(_sz_to_raw(size, contract)),
                      "r": False, "t": {"limit": {"tif": tif}}}
         pricetxt = f"@ {price}"
-    before = len(_positions(aid))
     action = {"type": "order", "grouping": "na", "orders": [order_obj]}
-    code, r = send_exchange(pk, dict(action))
-    if not (r.get("status") == "accepted" or (r.get("status") == "ok" and code < 300)):
-        reason = r.get("message") or r.get("response", {}).get("data", {}) or f"HTTP {code}"
-        print(L(f"✗ Order not accepted: {reason}", f"✗ 订单未被接受：{reason}"))
+    if show_code:
+        print(json.dumps({"action": action, "sync": True}))
+    code, body = send_exchange(pk, action, sync=True)
+    result = single_status(code, body)
+    if not isinstance(result, dict) or not ("resting" in result or "filled" in result):
+        reason = result or body.get("message") or body.get("requestId") or code
+        print(L(f"Order unconfirmed or rejected: {reason}", f"订单未确认或被拒绝：{reason}"))
         return
     _update_session(last_order={"side": side, "price": price, "size": str(size),
                                 "contract": contract, "tif": tif})
-    print(L(f"✓ Order submitted:  {verb} {size} {cname} {pricetxt}",
-            f"✓ 已提交：{verb} {size} {cname} {pricetxt}"))
-    time.sleep(2)
-    if len(_positions(aid)) > before:
-        print(L("🎯 Filled — you now hold a position:", "🎯 已成交 — 你现在有一个持仓："))
-        _print_positions(aid)
-        print(L("   Close it anytime — pick `close` from the menu.", "   随时可平 —— 从菜单选 `close`。"))
-    elif is_market:
-        print(L("   The book is thin right now, so it didn't fill — and a market order leaves nothing "
-                "resting. It fills instantly when there's depth; to rest an order, use `order --price <n>`.",
-                "   当前盘口较薄,未成交 —— 市价单也不会留下挂单。有深度时会立即成交;想挂单用 `order --price <价>`。"))
+    oid = result.get("resting", {}).get("oid")
+    if oid:
+        print(L(f"Resting #{oid}: {verb} {size} {cname} {pricetxt}",
+                f"已挂单 #{oid}：{verb} {size} {cname} {pricetxt}"))
     else:
-        orders = _open_orders(aid)
-        if orders:
-            print(L(f"   Resting as order #{orders[-1].get('id')} @ {price} — it'll fill when the market reaches it.",
-                    f"   已挂为订单 #{orders[-1].get('id')} @ {price} —— 到价即成交。"))
-    if show_code:
-        _print_code(action, pk)
+        print(L("Fill reported", "有成交回报"), result["filled"])
     _snapshot(aid)
+    return oid
 
 
 def cmd_close():
@@ -497,14 +494,19 @@ def cmd_close():
     for p in positions:
         cid = p.get("contractId")
         is_long = p.get("isLongPosition")
-        mark = _mark(cid) or 100
-        # opposite, marketable, reduce-only
-        close_price = str(max(1, mark // 2)) if is_long else str(mark * 2)
-        r = send_exchange(pk, {"type": "order", "grouping": "na",
+        mark = _mark(cid)
+        tick = _scales(cid)[2]
+        bound = -(-mark // tick) * tick if is_long else mark // tick * tick
+        if bound <= 0 or not isinstance(is_long, bool):
+            print(L("Cannot determine close price or side.", "无法确定平仓价格或方向。"))
+            continue
+        close_price = str(bound)
+        code, r = send_exchange(pk, {"type": "order", "grouping": "na",
                                "orders": [{"a": cid, "b": not is_long, "p": close_price,
                                            "s": str(p.get("size")), "r": True,
-                                           "t": {"limit": {"tif": "Ioc"}}}]})[1]
-        ok = r.get("status") in ("accepted", "ok")
+                                           "t": {"limit": {"tif": "Ioc"}}}]}, sync=True)
+        status = single_status(code, r)
+        ok = isinstance(status, dict) and "filled" in status
         print(L(f"{'✓ Sent close for' if ok else '✗ Could not close'} your {_contract_name(cid)} position",
                 f"{'✓ 已发送平仓' if ok else '✗ 无法平仓'}：{_contract_name(cid)}"))
     time.sleep(2)
@@ -530,16 +532,24 @@ def cmd_cancel(oid=None, cancel_all=False):
     elif oid is not None:
         targets = [o for o in orders if str(o.get("id")) == str(oid)]
     else:
-        targets = orders[:1]
+        print(L("Specify --oid or --all.", "请指定 --oid 或 --all。"))
+        return
     if not targets:
         print(L(f"No open order #{oid}.", f"没有编号为 #{oid} 的挂单。"))
         return
     for o in targets:
-        r = send_exchange(pk, {"type": "cancel",
-                               "cancels": [{"a": o.get("contractId", 1), "o": int(o.get("id"))}]})[1]
-        ok = r.get("status") in ("accepted", "ok")
-        print(L(f"{'✓ Cancelled' if ok else '✗ Could not cancel'} order #{o.get('id')}",
-                f"{'✓ 已撤销' if ok else '✗ 无法撤销'}订单 #{o.get('id')}"))
+        order_id = int(o["id"])
+        if o.get("isConditional"):
+            code, r = send_exchange(pk, {"type": "cancelConditional", "oid": order_id})
+            data = r.get("response", {}).get("data", {})
+            ok = (code == 200 and r.get("status") == "ok" and not data.get("errorCode")
+                  and data.get("cancelledCount") == 1)
+        else:
+            action = {"type": "cancel", "cancels": [{"a": o["contractId"], "o": order_id}]}
+            code, r = send_exchange(pk, action, sync=True)
+            ok = single_status(code, r) == "success"
+        print(L(f"{'✓ Cancelled' if ok else 'Cancellation unconfirmed for'} order #{o.get('id')}",
+                f"{'✓ 已撤销' if ok else '撤单未确认'}订单 #{o.get('id')}"))
     _snapshot(aid)
 
 
@@ -569,18 +579,19 @@ def _fmt_ws(msg):
             out.append(f"  {arrow} {_sz_from_raw(t.get('sz'), _WS_CID)} @ {_px_from_raw(t.get('px'), _WS_CID)}")
         return "\n".join(out) if out else "  • (no trades)"
     if ch == "candle" and isinstance(data, dict):
-        return (f"  🕯 {data.get('interval')}  O{_px_from_raw(data.get('open'), _WS_CID)} "
-                f"H{_px_from_raw(data.get('high'), _WS_CID)} L{_px_from_raw(data.get('low'), _WS_CID)} "
-                f"C{_px_from_raw(data.get('close'), _WS_CID)}  vol {data.get('volume')}")
-    if ch == "orderUpdates" and isinstance(data, list):
-        out = []
-        for o in data:
-            side = L("buy", "买") if o.get("side") == "B" else L("sell", "卖")
-            out.append(f"  🔔 order #{o.get('oid')} {side} {_sz_from_raw(o.get('sz'), _WS_CID)} "
-                       f"@ {_px_from_raw(o.get('px'), _WS_CID)} ({o.get('st')})")
-        return "\n".join(out)
-    if ch == "config" and isinstance(data, dict):
-        return f"  ⚙ {data.get('eventType')} {({k: v for k, v in data.items() if k != 'eventType'})}"
+        return (f"  🕯 {data.get('i')}  O{_px_from_raw(data.get('o'), _WS_CID)} "
+                f"H{_px_from_raw(data.get('h'), _WS_CID)} L{_px_from_raw(data.get('l'), _WS_CID)} "
+                f"C{_px_from_raw(data.get('c'), _WS_CID)}  vol {_sz_from_raw(data.get('v'), _WS_CID)}")
+    if ch == "bbo" and isinstance(data, dict):
+        quotes = [_px_from_raw((level or {}).get("px"), _WS_CID) for level in data.get("bbo", [])]
+        return "  bid / ask  " + " / ".join(quotes)
+    if ch == "config" and isinstance(data, list):
+        configs(force_refresh=True)
+        return f"  ⚙ {data}"
+    if ch == "allMarkets" and isinstance(data, dict):
+        return "  " + json.dumps(data.get("markets", []))
+    if str(ch).startswith("ticker.") and isinstance(data, dict):
+        return f"  {ch}  last {_px_from_raw(data.get('lastPx'), _WS_CID)}"
     return f"  • {ch}: {json.dumps(data)[:200]}"
 
 
@@ -616,7 +627,7 @@ def cmd_ws(channel, asset="1", interval="1m", duration=15):
     global _WS_CID
     _WS_CID = int(asset) if str(asset).isdigit() else None
     sub = {"type": channel}
-    if channel in ("l2Book", "bbo", "trades", "candle"):
+    if channel in ("l2Book", "bbo", "trades", "candle", "ticker"):
         sub["asset"] = str(asset)
     if channel == "candle":
         sub["interval"] = interval
@@ -663,9 +674,9 @@ def cmd_tour():
     steps = [
         (L("1) Your identity is a wallet. No email, no password — a keypair signs every request.",
            "1) 你的身份就是一个钱包。没有邮箱密码 — 用密钥对给每个请求签名。")),
-        (L("2) Registering (with an invitation code) creates your account. It starts empty — fund it to trade"
+        (L("2) Registering (invite on Mainnet only) creates your account. It starts empty — fund it to trade"
            " (Devnet: ask the UpsideMAX team; Mainnet: deposit).",
-           "2) 用邀请码注册即创建账户。新账户余额为 0 —— 注资后才能交易（Devnet 联系 UpsideMAX 团队；主网充值）。")),
+           "2) 注册即创建账户（仅主网需要邀请码）。新账户余额为 0 —— 注资后才能交易（Devnet 联系 UpsideMAX 团队；主网充值）。")),
         (L("3) An order says: buy/sell how much, at what price. It rests until the market meets it.",
            "3) 一笔订单表达:买/卖多少、什么价。它会挂着直到市场到价。")),
         (L("4) A fill opens a position; its value moves with the mark price (your PnL).",
@@ -681,18 +692,20 @@ def cmd_tour():
 
 def cmd_full(contract=None, price=None, size=None):
     print(L("Running the full experience: account → balance → place a resting order → cancel it.\n",
-            "运行完整体验:账户 → 余额 → 挂一笔不成交的限价单 → 撤掉。\n"))
+            "运行完整体验:账户 → 余额 → 提交一笔只挂单委托 → 撤掉。\n"))
     pk, _, aid = ensure_account()
     if _funding_status(aid) == 0:
         return
     if contract is None:
         contract, _ = pick_contract()
     print()
-    # A buy 20% below the mark price rests without filling, so the flow shows the
-    # order lifecycle without opening a position. Size: the minimum order value.
+    # Post-only avoids crossing at submission. Resting orders can still fill.
     if price is None:
         ps, _, tick, _ = _scales(contract)
         raw = (int(_mark(contract) or 0) * 80 // 100) // tick * tick
+        if raw <= 0:
+            print(L("No usable price.", "暂无可用价格。"))
+            return
         price = str(Decimal(raw) / (10 ** ps))
     if size is None:
         c = get_contract(contract) or {}
@@ -700,13 +713,9 @@ def cmd_full(contract=None, price=None, size=None):
         need = -(-int(configs().get("minNotionalValue", 1)) // (raw_px * int(c.get("notionalScaleMultiplier", 1)))) or 1
         step = int(c.get("stepSize", 1))
         size = _sz_from_raw(-(-need // step) * step, contract)
-    cmd_order(side="buy", price=price, size=size, contract=contract)
-    resting = [o for o in _open_orders(aid) if o.get("contractId") == contract]
-    if resting:
-        cmd_cancel(oid=resting[-1].get("id"))
-    print(L("\n✓ That's the flow — account, balance, an order placed and cancelled."
-            " Use `order` to trade for real, `close` to exit a position.",
-            "\n✓ 这就是流程 — 账户、余额、下单再撤单。用 `order` 真正交易,`close` 平仓。"))
+    oid = cmd_order(side="buy", price=price, size=size, contract=contract, tif="Alo")
+    if oid:
+        cmd_cancel(oid=oid)
 
 
 def cmd_export(path=None):
@@ -807,7 +816,7 @@ def main():
     p_cancel.add_argument("--all", action="store_true")
 
     p_ws = sub.add_parser("ws")
-    p_ws.add_argument("channel", help="l2Book | bbo | trades | candle | config")
+    p_ws.add_argument("channel", choices=("l2Book", "bbo", "trades", "candle", "config", "allMarkets", "ticker"))
     p_ws.add_argument("--asset", default="1")
     p_ws.add_argument("--interval", default="1m")
     p_ws.add_argument("--duration", type=int, default=15)

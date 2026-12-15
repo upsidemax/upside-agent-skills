@@ -1,127 +1,183 @@
-# Error Codes
+# Decode an UpsideMAX response
 
-Two distinct error surfaces to know about:
+1. On HTTP 400 inspect `code`, `message` and `errors[].field/reason/expected`. Correct the payload first. On 401 check the signer, domain, typed schema and network label. On 403 check Mainnet invitation status. On 409 resolve the address via `accountByAddress`.
+2. HTTP 202 only acknowledges submission. A timeout, including HTTP 504, can leave a write committed. Save `requestId`, reconcile via reads or orderUpdates and avoid automatic resubmission.
+3. On HTTP 200 check `status`, then `response.data.errorCode` and `errorMessage`. For batch results inspect every `response.data.statuses[i]` for `errorCode` and `error`. Keep successful siblings. Registration returns `response.accountId` directly.
+4. Match the five-digit code below. Report the exact code and message. For unknown or internal errors preserve the request ID and consult the [full error guide](https://docs.upsidemax.xyz/guide/error-codes). Redact signatures and secrets.
 
-1. **HTTP status code** — from the envelope / parse layer
-2. **`response.data.errorCode`** — a numeric field inside a `http 200` body, set by the business logic
+## Business errorCode
 
-Both can carry `errorMessage`. HTTP messages are consistent; `errorMessage` in `data` may be truncated at 40 chars.
-
-## Workflow
-
-1. **Find the numeric code** in the user's response body.
-2. **Look it up below** — HTTP first (400/401/etc), then business `errorCode` (1/27/28/…).
-3. **Render the Error Decode template** to the user with the specific fix.
-4. If the numeric code is not in either table, gather the full response and check the linked reference for the action.
-
-## HTTP status codes
-
-| status | what it means | typical `code` | typical `message` |
-|---:|---|---|---|
-| **200** | closed-loop success. Look at `response.data.errorCode` for business result. | `-` | `-` |
-| **202** | fire-and-forget accepted. Matching/mint/async work still pending. Check state via `/info`. | `-` | `-` |
-| **400** | request malformed at parse layer | `BAD_REQUEST` | `inviteCode required` / `unknown action.type: X` / `missing or invalid marketDeployerId` / `invalid asset` |
-| **401** | signature check failed | `SIGNATURE_INVALID` | `recovered address 0x… does not match action.address 0x…` |
-| **409** | conflict — resource already exists | `ACCOUNT_ALREADY_EXISTS` | `address already registered: accountId=N` |
-| **504** | downstream backend timeout | `DOWNSTREAM_TIMEOUT` | `no response within 2000ms` |
-| **503** | node unavailable | — | `no available server` |
-
-Errors raised before the API is reached return **HTML**, not JSON — for example `405 Not Allowed` when the request goes to a wrong URL. Check the endpoint and that the request is a `POST`.
-
-## Business `errorCode`
-
-Numeric field inside `response.data`. `0` or missing = no error. Non-zero:
-
-| code | canonical message | typical cause | fix |
-|---:|---|---|---|
-| **1** | `invalid <field>` / `invalid validUntil (must be 0 or > blo…)` / `invalid ownerAccountId` | generic validation | rename/adjust the offending field |
-| **4** | `unknown contract` | `a` references a contractId that doesn't exist | verify via [`../../upside-trading/references/market-state.md`](../../upside-trading/references/market-state.md#unknown-asset) |
-| **27** | `agent address bound to another master` | trying to approve an already-bound agent | revoke first, or use a different agent |
-| **28** | `named agent quota (3) exceeded` | 4th distinct named agent | revoke one, or reuse an existing name |
-| **29** | `agent not found for this account` | `revokeAgent` targeting non-bound agent | verify with `userAgents` |
-| **30** | `agent may sign trade actions only` | agent signed FUND or GOV action | sign with master's key |
-| **31** | `nonce already used` \| `nonce too far in the future` | replay protection | regenerate the envelope |
-
-## Truncated error messages
-
-`data.errorMessage` may be truncated at 40 characters. Common truncated strings:
-
-- `"invalid validUntil (must be 0 or > blo…"` — full: `"…block-height-derived cutoff)"`
-- `"ownerAccountId not registered (account …"` — full: `"…N: never deposited)"`
-- `"agent address bound to another master"` — full form
-
-Truncated messages are often enough context. If not, the numeric `errorCode` is authoritative.
-
-## Silently-dropped vs explicit-rejection
-
-Fire-and-forget actions (`order`, `cancel`) can be:
-
-- **Accepted** at HTTP layer (`http 202`) BUT
-- **Silently dropped** by matching engine (if e.g. `priceReady=false` or price outside band)
-
-If you don't see `errorCode` in the 202 response body, the fire-and-forget was accepted at HTTP but may still have been dropped. To confirm:
-
-- **Orders**: query `userOrders` after 2 s. The oid should appear (unless dropped).
-- **Cancels**: query `userOrders` after 2 s. The oid should NOT appear.
-
-## Closed-loop vs fire-and-forget classes
-
-Backend routes actions to two paths:
-
-| class | HTTP | typical actions |
+| Code | Meaning | Category |
 |---|---|---|
-| **closed-loop** | 200 with `data.errorCode` = business result | `registerAccount`, `approveAgent`, `revokeAgent`, `cancelAll`, `updateLeverage`, `modify`, `tpSl`, `cancelTpSl`, `enrollUserToMarketOwner`, `lockCollateral`, `unlockCollateral` |
-| **fire-and-forget** | 202 with `data = {count: N}` — actual settling is async | `order`, `cancel`, `cancelByCloid` |
-
-Closed-loop optimizes correctness (immediate result); fire-and-forget optimizes latency.
-
-## Template — Error Decode
-
-Render **verbatim**:
-
-```
-✗ Error: {short_summary}
-
-  HTTP status:    {http_code}
-  Backend code:   {backend_code_or_-}
-  errorCode:      {errorCode_or_-}
-  Message:        {message_or_-}
-
-  Cause:          {plain_english_cause}
-  Fix:            {specific_action_to_take}
-
-  See:            {link_to_relevant_reference}
-```
-
-Example (real errorCode 30):
-```
-✗ Error: Agent tried to sign a restricted action
-
-  HTTP status:    200
-  Backend code:   -
-  errorCode:      30
-  Message:        agent may sign trade actions only
-
-  Cause:          The signer is a registered agent (bot key), but the action
-                  is FUND (deposit/withdraw) or GOV (approve/revoke). Agents
-                  only have TRADE authority.
-  Fix:            Sign this action with the master's key instead.
-
-  See:            skills/upside-advanced/references/agent-delegation.md#permission-matrix
-```
-
-## Confirming Response
-
-Read-only. **Skip** the Confirming gate.
-
-## Common failure modes
-
-Not applicable — this file IS the failure decoder.
-
-## See also
-
-- [agent-delegation](agent-delegation.md) — errorCode 27/28/29/30
-- [tpsl](tpsl.md) — errorCode 1 on trigger prices
-- [`../../upside-onboarding/_shared/signing.md`](../../upside-onboarding/_shared/signing.md) — errorCode 31 nonce issues
-- [`../../upside-trading/references/market-state.md`](../../upside-trading/references/market-state.md) — errorCode 4 unknown contract
-- [`../../upside-onboarding/references/query-account.md`](../../upside-onboarding/references/query-account.md) — account fields including `marketDeployerId`
+| 10001 | INVALID_ACCOUNT_ID | REQUEST_INVALID |
+| 10002 | POSITION_SIDE_MODE_MISMATCH | REQUEST_INVALID |
+| 10003 | ROUTE_TARGET_MALFORMED | REQUEST_INVALID |
+| 10004 | SIGNER_REQUIRED | REQUEST_INVALID |
+| 10005 | UNKNOWN_COIN | REQUEST_INVALID |
+| 10006 | UNKNOWN_MARKET_DEPLOYER | REQUEST_INVALID |
+| 10007 | UNKNOWN_SHARE_GROUP | REQUEST_INVALID |
+| 10010 | NONCE_TOO_NEW | PARAM_REJECTED |
+| 10011 | ACCOUNT_NOT_ENROLLED | STATE_REJECTED |
+| 10012 | COIN_NOT_ACTIVE | STATE_REJECTED |
+| 10013 | SIGNER_NOT_REGISTERED | AUTH_DENIED |
+| 10014 | NONCE_DUPLICATE | CONFLICT |
+| 10015 | UNKNOWN_CONTRACT | REQUEST_INVALID |
+| 10016 | MARK_PRICE_NOT_READY | NOT_READY |
+| 10018 | MD_CONTRACT_MISMATCH | REQUEST_INVALID |
+| 10019 | INVALID_ADDRESS | REQUEST_INVALID |
+| 10020 | ACCOUNT_NOT_REGISTERED | REQUEST_INVALID |
+| 10021 | UNAUTHORIZED_SIGNER | AUTH_DENIED |
+| 10022 | NONCE_TOO_OLD | PARAM_REJECTED |
+| 10023 | ACCOUNT_KIND_FORBIDDEN | AUTH_DENIED |
+| 10025 | ROUTE_TARGET_NOT_ROUTABLE | AUTH_DENIED |
+| 10026 | VAULT_MODE_LOCKED | STATE_REJECTED |
+| 10027 | CONTRACT_OUTSIDE_BOUND_MD | AUTH_DENIED |
+| 10028 | OPERATOR_NOT_AUTHORIZED | AUTH_DENIED |
+| 10029 | SYSTEM_FUNDS_VIA_VAULT_MODULE | REQUEST_INVALID |
+| 10030 | GOVERNANCE_REQUIRED | REQUEST_INVALID |
+| 10031 | ACTION_DISABLED | REQUEST_INVALID |
+| 10032 | ACTION_PAYLOAD_INVALID | PARAM_REJECTED |
+| 11000 | ALO_WOULD_CROSS | NO_FILL |
+| 11001 | IOC_NO_FILL | NO_FILL |
+| 11002 | FOK_NO_FILL | NO_FILL |
+| 11003 | BATCH_SIZE_OUT_OF_RANGE | REQUEST_INVALID |
+| 11004 | CANCEL_BATCH_TOO_LARGE | REQUEST_INVALID |
+| 11005 | CONDITIONAL_VIA_WRONG_PATH | REQUEST_INVALID |
+| 11006 | INVALID_POSITION_SIDE | REQUEST_INVALID |
+| 11007 | INVALID_REDUCE_ONLY | REQUEST_INVALID |
+| 11008 | INVALID_SIDE | REQUEST_INVALID |
+| 11009 | INVALID_TIF | REQUEST_INVALID |
+| 11010 | MD_REQUIRED_FOR_CLOID | REQUEST_INVALID |
+| 11011 | MISSING_ORDER_IDENTIFIER | REQUEST_INVALID |
+| 11012 | MODIFY_TIF_NOT_SUPPORTED | REQUEST_INVALID |
+| 11013 | REDUCE_ONLY_DIRECTION_CONFLICT | REQUEST_INVALID |
+| 11014 | TPSL_NOT_ALLOWED_ON_CLOSE | REQUEST_INVALID |
+| 11015 | TPSL_PARAM_INVALID | REQUEST_INVALID |
+| 11016 | TPSL_TRIGGER_TYPE_INVALID | REQUEST_INVALID |
+| 11017 | BUILDER_FEE_OUT_OF_RANGE | PARAM_REJECTED |
+| 11018 | CLOSE_SIZE_BELOW_STEP | PARAM_REJECTED |
+| 11019 | MARKET_CONDITIONAL_NEEDS_LIMIT_PRICE | PARAM_REJECTED |
+| 11020 | MARKET_PRICE_REQUIRED | PARAM_REJECTED |
+| 11021 | MODIFY_SIZE_BELOW_FILLED | PARAM_REJECTED |
+| 11022 | MODIFY_WOULD_CROSS | PARAM_REJECTED |
+| 11023 | NOTIONAL_OVERFLOW | PARAM_REJECTED |
+| 11024 | PRICE_BAND_EXCEEDED | PARAM_REJECTED |
+| 11025 | PRICE_TICK_MISALIGNED | PARAM_REJECTED |
+| 11026 | PRICE_TICK_RANGE_EXCEEDED | PARAM_REJECTED |
+| 11027 | SIZE_ABOVE_MAX_ORDER | PARAM_REJECTED |
+| 11028 | SIZE_BELOW_MIN_NOTIONAL | PARAM_REJECTED |
+| 11029 | SIZE_STEP_MISALIGNED | PARAM_REJECTED |
+| 11030 | TPSL_ORDER_TYPE_INVALID | PARAM_REJECTED |
+| 11031 | TPSL_PRICE_NEGATIVE | PARAM_REJECTED |
+| 11032 | TPSL_PRICE_NOT_ALIGNED | PARAM_REJECTED |
+| 11033 | TPSL_SIZE_INVALID | PARAM_REJECTED |
+| 11034 | GROUP_MARGIN_INSUFFICIENT | RISK_REJECTED |
+| 11035 | POSITION_CAP_EXCEEDED | RISK_REJECTED |
+| 11036 | TOO_MANY_CONDITIONAL_ORDERS | RISK_REJECTED |
+| 11037 | BEFORE_LISTING_TIME | STATE_REJECTED |
+| 11038 | CLOSE_CAPACITY_EXHAUSTED | STATE_REJECTED |
+| 11039 | CONTRACT_LIQUIDATION_ONLY | STATE_REJECTED |
+| 11040 | NO_POSITION_TO_CLOSE | STATE_REJECTED |
+| 11042 | SHARE_GROUP_FROZEN | STATE_REJECTED |
+| 11043 | WOULD_STARVE_WORSE_CLOSE | STATE_REJECTED |
+| 11044 | TPSL_ALREADY_EXISTS | CONFLICT |
+| 11045 | CONDITIONAL_CANCEL_INTERNAL | INTERNAL |
+| 11046 | NO_FILL_INTERNAL | INTERNAL |
+| 11047 | PRICE_NOT_POSITIVE | PARAM_REJECTED |
+| 11048 | SIZE_NOT_POSITIVE | PARAM_REJECTED |
+| 11049 | UNKNOWN_ORDER_TYPE | REQUEST_INVALID |
+| 11050 | CLOID_IN_USE | CONFLICT |
+| 11051 | ORDER_NOT_FOUND | TARGET_STATE |
+| 11052 | ORDER_NOT_OPEN | TARGET_STATE |
+| 11053 | TOO_MANY_OPEN_ORDERS | RISK_REJECTED |
+| 11054 | CONTRACT_INACTIVE | STATE_REJECTED |
+| 11055 | MARGIN_INSUFFICIENT | RISK_REJECTED |
+| 11057 | ORDER_ALREADY_CANCELED | TARGET_STATE |
+| 11058 | SYSTEM_TYPE_CANNOT_TRADE | AUTH_DENIED |
+| 11059 | ORDER_CONTRACT_MISMATCH | REQUEST_INVALID |
+| 11060 | HEDGE_CLOSE_CAPACITY_EXHAUSTED | STATE_REJECTED |
+| 11061 | CLOID_INVALID | PARAM_REJECTED |
+| 11062 | ORDER_MARGIN_MODE_MISMATCH | INTERNAL |
+| 11063 | MODIFY_FIELD_NOT_SUPPORTED | REQUEST_INVALID |
+| 12000 | ACCOUNT_SETTING_INVALID | PARAM_REJECTED |
+| 12001 | AGENT_VALID_UNTIL_INVALID | PARAM_REJECTED |
+| 12002 | LEVERAGE_DOWNGRADE_MARGIN_INSUFFICIENT | RISK_REJECTED |
+| 12003 | MD_ACCOUNT_SETTING_LOCKED | STATE_REJECTED |
+| 12004 | SETTING_LOCKED_BY_EXPOSURE | STATE_REJECTED |
+| 12005 | ACCOUNT_INTERNAL | INTERNAL |
+| 12006 | ACCOUNT_ALREADY_REGISTERED | CONFLICT |
+| 12007 | AGENT_ADDRESS_IN_USE | CONFLICT |
+| 12008 | AGENT_LIMIT_EXCEEDED | RISK_REJECTED |
+| 12009 | AGENT_NOT_FOUND | TARGET_STATE |
+| 12010 | SUB_ACCOUNT_LIMIT_EXCEEDED | RISK_REJECTED |
+| 12011 | SUB_ACCOUNT_VOLUME_THRESHOLD | STATE_REJECTED |
+| 12012 | INVALID_OPERATOR | REQUEST_INVALID |
+| 12013 | VAULT_SHARE_TYPE_LOCKED | STATE_REJECTED |
+| 12014 | VAULT_MD_BINDING_INVALID | PARAM_REJECTED |
+| 12015 | OPERATOR_LIMIT_EXCEEDED | RISK_REJECTED |
+| 12016 | INVALID_CAPS | REQUEST_INVALID |
+| 12017 | GRANT_NOT_FOUND | TARGET_STATE |
+| 12018 | INVALID_SYSTEM_TYPE | REQUEST_INVALID |
+| 12019 | ADDRESS_SEGMENT_MISMATCH | REQUEST_INVALID |
+| 12020 | FEE_ACCOUNT_MUST_BE_SYSTEM | REQUEST_INVALID |
+| 12021 | SYSTEM_ACCOUNT_LIMIT_EXCEEDED | RISK_REJECTED |
+| 12023 | SYSTEM_ACCOUNT_CREATION_NOT_ALLOWED | STATE_REJECTED |
+| 12024 | VAULT_SUB_NOT_ALLOWED_FOR_TYPE | REQUEST_INVALID |
+| 12025 | ADDRESS_IN_RESERVED_SEGMENT | REQUEST_INVALID |
+| 12026 | INVALID_ADDRESS_FORMAT | REQUEST_INVALID |
+| 12027 | ACCOUNT_ID_EXHAUSTED | STATE_REJECTED |
+| 12028 | AGENT_NAME_TOO_LONG | PARAM_REJECTED |
+| 12029 | ACCOUNT_NAME_INVALID | PARAM_REJECTED |
+| 12030 | ACCOUNT_DESCRIPTION_INVALID | PARAM_REJECTED |
+| 13001 | TRANSFER_FROM_MD_UNKNOWN | REQUEST_INVALID |
+| 13002 | TRANSFER_SAME_DEPLOYER | REQUEST_INVALID |
+| 13003 | TRANSFER_TO_MD_UNKNOWN | REQUEST_INVALID |
+| 13005 | SYSTEM_TO_OWNER_MD_INVALID | PARAM_REJECTED |
+| 13006 | AMOUNT_EXCEEDS_WITHDRAWABLE | RISK_REJECTED |
+| 13007 | INSUFFICIENT_BALANCE | RISK_REJECTED |
+| 13008 | ISOLATED_MARGIN_REMOVAL_EXCEEDS | RISK_REJECTED |
+| 13009 | ISOLATED_POSITION_NOT_FOUND | STATE_REJECTED |
+| 13010 | TRANSFER_FROM_MD_NOT_ENROLLED | STATE_REJECTED |
+| 13011 | TRANSFER_TO_MD_NOT_ENROLLED | STATE_REJECTED |
+| 13012 | SYSTEM_ACCOUNT_CROSS_MD_TRANSFER | AUTH_DENIED |
+| 13013 | SYSTEM_ACCOUNT_SHARE_GROUP_FORBIDDEN | AUTH_DENIED |
+| 13015 | FUNDS_INTERNAL | INTERNAL |
+| 13019 | AMOUNT_TOO_LARGE | PARAM_REJECTED |
+| 13020 | INVALID_AMOUNT | PARAM_REJECTED |
+| 15000 | QUERY_BATCH_TOO_LARGE | REQUEST_INVALID |
+| 15001 | SHARE_GROUP_NOT_ENABLED | NOT_READY |
+| 15002 | QUERY_PAGING_INVALID | PARAM_REJECTED |
+| 18001 | VAULT_NOT_FOUND | REQUEST_INVALID |
+| 18002 | VAULT_SIGNER_NOT_CREATOR | AUTH_DENIED |
+| 18003 | VAULT_MD_MISMATCH | REQUEST_INVALID |
+| 18004 | VAULT_ALREADY_EXISTS | CONFLICT |
+| 18005 | VAULT_MD_NO_SETTLE_COIN | STATE_REJECTED |
+| 18006 | VAULT_AMOUNT_NOT_POSITIVE | PARAM_REJECTED |
+| 18007 | LOAN_BOUND_TO_OTHER_LP | CONFLICT |
+| 18008 | LOAN_PRINCIPAL_MISMATCH | CONFLICT |
+| 18009 | REFINANCE_PARAM_NEGATIVE | PARAM_REJECTED |
+| 18010 | REFINANCE_RATE_TOO_HIGH | PARAM_REJECTED |
+| 18011 | REFINANCE_RATIO_OUT_OF_RANGE | PARAM_REJECTED |
+| 18012 | INTEREST_RETRY_PENDING | STATE_REJECTED |
+| 18013 | INTEREST_UNPAYABLE | RISK_REJECTED |
+| 18014 | WOULD_TRIGGER_LIQUIDATION | RISK_REJECTED |
+| 18015 | MM_PRINCIPAL_AMOUNT_OUT_OF_RANGE | PARAM_REJECTED |
+| 18016 | MM_PRINCIPAL_EXCEEDS_OWNER | RISK_REJECTED |
+| 18017 | MM_NO_LENDING_LP | STATE_REJECTED |
+| 18018 | APPLICATION_PENDING | CONFLICT |
+| 18019 | APPLICATION_NOT_FOUND | TARGET_STATE |
+| 18020 | ULP_PAUSED | STATE_REJECTED |
+| 18021 | ULP_HALTED | STATE_REJECTED |
+| 18022 | ULP_BELOW_MIN_DEPOSIT | PARAM_REJECTED |
+| 18023 | ULP_INSUFFICIENT_UNLOCKED_SHARES | RISK_REJECTED |
+| 18024 | ULP_USER_DAILY_QUOTA_EXCEEDED | STATE_REJECTED |
+| 18025 | ULP_TOTAL_DAILY_QUOTA_EXCEEDED | STATE_REJECTED |
+| 18026 | ULP_CONFIG_OUT_OF_RANGE | PARAM_REJECTED |
+| 18027 | ULP_STATUS_INVALID | PARAM_REJECTED |
+| 18028 | ULP_STATUS_UNCHANGED | TARGET_STATE |
+| 18029 | ULP_HALTED_ACTIVE_ONLY | STATE_REJECTED |
+| 18030 | ULP_TVL_NOT_POSITIVE | STATE_REJECTED |
+| 18031 | ULP_NAV_ZERO | STATE_REJECTED |
+| 18032 | VAULT_NAME_INVALID | PARAM_REJECTED |
+| 18033 | VAULT_DESCRIPTION_INVALID | PARAM_REJECTED |
+| 18034 | ULP_NAV_OUT_OF_RANGE | STATE_REJECTED |

@@ -21,20 +21,23 @@ Do not invent a deposit address, endpoint, or faucet, and do not re-register to
    Or inline via `common.get_balance(aid)` — returns `(mo0_raw, mo1_raw)`.
 2. **Both 0** → stop and render the Not Funded template. Do not poll.
 3. **Funds at mo=0 only** → they are not tradeable yet; migrate them (below).
-4. **MO=1 > 0** → ready to trade. Route to [`../../upside-trading/SKILL.md`](../../upside-trading/SKILL.md).
+4. **MO=1 > 0** → check marginAvailableForOrder before trading. Route to [`../../upside-trading/SKILL.md`](../../upside-trading/SKILL.md).
 
 ## Where funds sit
 
 | layer | field | tradeable? | needs to trade |
 |---|---|:---:|---|
-| **mo=0** (chain level) | `chainBalances` | ❌ | `enrollUserToMarketOwner` + `lockCollateral` to move into MO=1 |
+| **mo=0** (chain level) | `chainBalances` | ❌ | `enrollUserToMarketDeployer` + `lockCollateral` to move into MO=1 |
 | **MO=1** (Market #1) | `crossCollaterals` | ✅ | nothing further — already margin |
 
-Only MO=1 balance can back an order. To migrate from mo=0:
+For the examples targeting Market Deployer 1, first check userMarketDeployers. Enroll only if missing. Confirm each write separately. For Devnet use Testnet as the typed label.
 
 ```json
-{"type": "enrollUserToMarketOwner", "marketDeployerId": 1}
-{"type": "lockCollateral", "marketDeployerId": 1, "coinId": 1, "amount": "<raw amount>"}
+{"type": "enrollUserToMarketDeployer", "marketDeployerId": 1}
+```
+
+```json
+{"type": "lockCollateral", "upsideChain": "Mainnet", "marketDeployerId": 1, "coinId": 1, "amount": "<raw amount>"}
 ```
 
 Both signed by the account owner. `lockCollateral` moves funds — confirm first via

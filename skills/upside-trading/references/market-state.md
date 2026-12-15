@@ -10,8 +10,8 @@ Point-in-time price + funding info for one contract, plus order book depth.
    python3 examples/04_market_info.py <contractId>
    ```
 3. **Check `priceReady`**:
-   - `true` → oracle is pushing; orders will match. Proceed.
-   - `false` → matching engine will silently drop orders. Warn user; ask whether to proceed.
+   - `true` → oracle is pushing; check book liquidity and order constraints.
+   - `false` → wait for a usable mark.
 4. **For depth**, also read `l2Book` (returned by the same script).
 5. **Render the Market Snapshot template**.
 
@@ -29,10 +29,10 @@ Point-in-time price + funding info for one contract, plus order book depth.
 {
   "type": "marketState",
   "asset": "1",
-  "markPx":       "800",              // mark price (raw, divide by priceScale for display)
+  "markPx":       "800",              // mark price (raw, divide by 10^priceScale for display)
   "oraclePx":     "800",              // oracle-aggregated index price
   "lastPx":       "800",              // last traded price
-  "priceReady":   true,               // false → matching engine drops orders
+  "priceReady": true,
   "fundingIndex": "42000",            // cumulative funding
   "fundingLastTimestamp": 1784510817898
 }
@@ -42,8 +42,8 @@ Point-in-time price + funding info for one contract, plus order book depth.
 
 | value | meaning | trade behavior |
 |:---:|---|---|
-| `true` | oracle is actively pushing prices | orders that pass price-band validation will match |
-| `false` | no oracle price for this contract yet | orders receive `http 202` but matching engine silently drops (price band check fails against markPx=0) |
+| `true` | oracle is actively pushing prices | check liquidity and price limits before submitting |
+| `false` | mark unavailable | pause submission |
 
 `priceReady: false` is common on a freshly-listed contract before the first oracle push arrives. Not a bug; just wait, or use a contract that's already ready.
 
@@ -54,12 +54,12 @@ Point-in-time price + funding info for one contract, plus order book depth.
 {"type":"marketState","asset":"9999"}
 → 200 {"markPx":"0","priceReady":false,…}
 ```
-Note: NOT a 404. Backend returns a stub. Distinguish "unknown" from "not-ready" by trying `l2Book`:
+Note: NOT a 404. Backend returns a stub. An empty l2Book may accompany either state:
 ```
 {"type":"l2Book","asset":"9999"}
 → 200 {"levels":[[],[]], "bookVersion":0, …}
 ```
-`bookVersion: 0` = never had orders → likely unknown contract. `bookVersion > 0` with `priceReady: false` = known contract, oracle just not pushing.
+Confirm contract existence and status with configs. An empty book alone is inconclusive.
 
 ### Missing / invalid asset
 ```
@@ -119,9 +119,7 @@ Not ready:
   markPx:      0
   priceReady:  false
 
-  Any order you place will be accepted at HTTP layer (202) but silently dropped
-  by the matching engine. Wait for the oracle service to push prices, or ask
-  the UpsideMAX team when it is expected.
+  Wait for priceReady before submitting an order.
 
   Do you want to place an order anyway (it will not fill)?
 ```

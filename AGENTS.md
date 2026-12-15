@@ -25,7 +25,8 @@ Each has a YAML frontmatter `description` field that lists the trigger phrases. 
 | "create an account" / "sign me up" / "register" / "I want to trade but have no account" | `upside-onboarding` |
 | "buy X" / "sell Y" / "place a limit order" / "cancel my order" / "check my orders" / "what's the BTC price" | `upside-trading` |
 | "stream fills" / "subscribe to trades" / "watch the order book" / "listen to my order updates" | `upside-websocket` |
-| "give my bot permission to trade" / "TP/SL" / "stop loss" / "what does errorCode 30 mean" | `upside-advanced` |
+| "subAccounts" / "vaults" / "链上查询" / "金库" / "子账户" | `upside-advanced` |
+| "give my bot permission to trade" / "TP/SL" / "stop loss" / "what does errorCode 10021 mean" | `upside-advanced` |
 
 If the request spans multiple skills, run onboarding first (it's the prerequisite) and then the target skill.
 

@@ -23,7 +23,7 @@ Signing uses **EIP-712** with secp256k1 (same primitives as Ethereum), domain `{
 | **Mainnet** (default) | `https://upsidemax.xyz` | `9788` | real funds |
 | Devnet | `https://dev.upsidemax.xyz` | `9767` | testing — set `UPSIDE_BASE_URL` |
 
-Registration needs an invitation code on both. A new account starts with a zero balance and must be funded before it can trade.
+Registration needs an invitation code on Mainnet only. A new account starts with a zero balance and must be funded before it can trade.
 
 ## Prerequisites
 
@@ -62,7 +62,7 @@ Every account has funds in TWO places:
 | `mo=0` | **DexLedger** (chain-level ledger) | ❌ |
 | `MO=1` | **Market #1** (locked as trading margin) | ✅ |
 
-To move `mo=0 → MO=1`: run `enrollUserToMarketOwner` then `lockCollateral`.
+To move `mo=0 → MO=1`: run `enrollUserToMarketDeployer` then `lockCollateral`.
 
 Analogy: `mo=0` is your bank account; `MO=1` is money you've transferred to your broker's margin account.
 
@@ -77,7 +77,7 @@ You trade a `contract`. Your P&L settles in the `settleCoin` (whichever the chai
 
 Every account has a **master private key** (full authority: trade, deposit, withdraw, approve agents).
 
-Optionally, the master can approve up to 4 **agent** keys (1 anon + 3 named). Agents can trade under the master's account but **cannot** withdraw or approve more agents. Useful for bot deployments: keep the master offline; put the agent key on a server.
+Masters have one anonymous agent slot and 3 + max(0, sub-account count − 2) named slots.
 
 You don't need agents on day one — the master key alone can do everything.
 
@@ -91,6 +91,8 @@ Every write request (register / order / cancel / etc.) is signed with EIP-712. T
 Domain: `{name: "Exchange", version: "1", chainId, verifyingContract: 0x0}` — chainId `9788` on Mainnet, `9767` on Devnet, for both paths.
 
 `examples/common.py` handles all of this. You only touch signing directly if you're writing a client in another language — see [../skills/upside-onboarding/_shared/signing.md](../skills/upside-onboarding/_shared/signing.md) for the full spec + reference implementation.
+
+Typed actions sign upsideChain first (Mainnet or Testnet). Agent actions omit it.
 
 ## Step 1: Register your account
 
@@ -111,7 +113,7 @@ The private key is written to the gitignored `.env` (mode 600) and is **never pr
 
 ### Why is there an invitation code?
 
-Registration requires an invitation code on Mainnet and Devnet. Request one from the UpsideMAX team and set it via the `UPSIDE_INVITE_CODE` environment variable. The code is placed at the envelope level (not inside `action`); `common.py` handles this.
+Registration requires an invitation code on Mainnet only. Request one from the UpsideMAX team and set it via the `UPSIDE_INVITE_CODE` environment variable. The code is placed at the envelope level (not inside `action`); `common.py` handles this.
 
 ## Step 2: Fund your account
 
@@ -135,7 +137,7 @@ Shows both layers with the actual coin name (auto-detected). If MO=1 has settle-
 # One-liner via examples/common.py
 from common import send_exchange, require_user_wallet
 pk, _, _ = require_user_wallet()          # USER_PRIVATE_KEY from .env
-send_exchange(pk, {"type":"enrollUserToMarketOwner","marketDeployerId":1})
+send_exchange(pk, {"type":"enrollUserToMarketDeployer","marketDeployerId":1})
 send_exchange(pk, {"type":"lockCollateral","marketDeployerId":1,"coinId":1,"amount":"1000000000000"})
 ```
 
@@ -147,42 +149,20 @@ python3 examples/04_market_info.py 1
 
 Look at `priceReady`:
 - `true` → oracle is pushing; orders will actually match.
-- `false` → contract exists but no oracle price yet. Orders receive `202 accepted` but silently dropped by matching engine.
+- `false` → wait for a valid price.
 
 If `priceReady: false`, wait, or try a different contract.
 
 ## Step 5: Place your first order
 
-```bash
-python3 examples/05_place_order.py 1 100 1 buy
-```
-
-Arguments:
-- (the signing key is read from `.env` — never pass it on the command line)
-- `1` — contractId (run `11_show_configs.py` to see all)
-- `100` — limit price
-- `1` — order size
-- `buy` — direction
-
-Response:
-```
-http 202
-body {"status":"accepted","response":{"type":"order","data":{"count":1}}}
-```
-
-`http 202 accepted` means the request reached the matching engine. Wait 1-2 seconds, then confirm the order actually landed in the book:
+Confirm the network, account, available margin and parameters. Scale price and size using configs.priceScale and qtyScale and align with tickSize and stepSize. This sends an order. Replace the example variables first.
 
 ```bash
-python3 examples/06_cancel_order.py list 26
+python3 examples/05_place_order.py "$CONTRACT_ID" "$RAW_PRICE" "$RAW_SIZE" buy
+python3 examples/06_cancel_order.py list "$USER_ACCOUNT_ID"
 ```
 
-If you see your order with `status: Open`, you're in the book!
-
-If you see zero orders despite `http 202`, the matching engine silently dropped it. Common causes:
-- `priceReady: false` (check step 4)
-- Price outside price-band (e.g. price too far from mark)
-- Insufficient margin (check step 3)
-- Reduce-only order with no matching position
+The example requests sync=true. Inspect each response.data.statuses entry for resting, filled or errorCode even on HTTP 200. HTTP 202 acknowledges receipt. Check orderHistory and userFills after timeouts before retrying. Market orders also require a price bound p.
 
 ## Step 6: Cancel your order
 
@@ -218,7 +198,7 @@ Full list in [faq.md](faq.md). The 3 most common:
 
 1. **`inviteCode required`** — you put it inside `action`. It goes at envelope level.
 2. **All balance fields are `null`** — you used `marketOwnerId` instead of `marketDeployerId`.
-3. **Order returned 202 but doesn't show up** — check `priceReady` on the contract.
+3. HTTP 202 → orderUpdates / orderHistory / userFills.
 
 ## Everything else
 

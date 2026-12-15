@@ -14,13 +14,13 @@ Concept:
   under the master's account.
 
 Slots per master:
-  - 1 anonymous slot (no `agentName`)
-  - 3 named slots (each with a distinct `agentName`)
+  - 1 anonymous slot (empty `agentName`)
+  - 3 + max(0, sub-account count - 2) named slots (each with a distinct `agentName`)
 
 Fields:
   - agentAddress   : the agent's wallet address (lowercase 0x…)
-  - agentName      : optional; omit or empty = anonymous slot
-  - validUntil     : optional ms-timestamp expiry; 0 or omitted = permanent
+  - agentName      : required on wire; empty = anonymous slot
+  - validUntil     : required ms-timestamp expiry; 0 = permanent
 
 Keys come from `.env`, never the command line: the master key is
 USER_PRIVATE_KEY (written by 01_register.py); the agent key is
@@ -58,8 +58,8 @@ def main():
     print(f"  http {code}  body {r}")
 
     d = r.get("response", {}).get("data", {})
-    if d.get("errorCode", 0) != 0:
-        print(f"  ✗ approve failed: errorCode={d.get('errorCode')} {d.get('errorMessage')}")
+    if code != 200 or r.get("status") != "ok" or d.get("errorCode") or d.get("agentAddress", "").lower() != agent_addr.lower():
+        print(f"  ✗ approval unconfirmed: errorCode={d.get('errorCode')} {d.get('errorMessage')}")
         return
 
     print(f"  ✓ agent approved")
@@ -72,24 +72,6 @@ def main():
     if master_aid:
         ua = info({"type": "userAgents", "accountId": master_aid})
         print(f"  userAgents: {ua.get('agents')}")
-
-    # ── demo: agent signs an order for master ───────────
-    print(f"\n→ agent signs a limit order (contract=1, buy p=100 s=1)")
-    code, r = send_exchange(agent, {
-        "type": "order",
-        "grouping": "na",
-        "orders": [{
-            "a": 1, "b": True, "p": "100", "s": "1",
-            "r": False,
-            "t": {"limit": {"tif": "Gtc"}},
-        }],
-    })
-    print(f"  http {code}  body {r}")
-
-    d = r.get("response", {}).get("data", {})
-    if d.get("errorCode") == 30:
-        print("  → errorCode:30 means the agent tried to sign a non-TRADE action.")
-        print("     (Not the case here; if you see it, something is wrong.)")
 
 
 if __name__ == "__main__":

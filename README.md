@@ -7,7 +7,7 @@ Each skill is a single Markdown file (`SKILL.md`) with a YAML frontmatter header
 ## What you get
 
 - **5 skills** — a guided **`upside-test`** to try the whole product in one command (on **Devnet** by default), plus four covering the full trading lifecycle from zero to your first order.
-- **10 runnable Python scripts** in [`examples/`](examples/) — copy, paste, run.
+- **11 numbered Python scripts** in [`examples/`](examples/) — copy, paste, run.
 - **No CLI dependency** — everything is raw HTTP / WebSocket.
 
 ## Skills
@@ -15,10 +15,12 @@ Each skill is a single Markdown file (`SKILL.md`) with a YAML frontmatter header
 | skill | when to activate | main flow |
 |---|---|---|
 | [`upside-test`](skills/upside-test/SKILL.md) | user wants to **try / experience** the product ("let me try it", "体验") | one-command flows on **Devnet** (by default): register → balance → place & cancel an order, plus live market, explain, tour |
-| [`upside-onboarding`](skills/upside-onboarding/SKILL.md) | user has no account, or funds are 0 | register (needs an invitation code) → check balance → fund the account if it is 0 |
+| [`upside-onboarding`](skills/upside-onboarding/SKILL.md) | user has no account, or funds are 0 | register (Mainnet invitation) → check balance → fund the account if it is 0 |
 | [`upside-trading`](skills/upside-trading/SKILL.md) | user wants to trade, query price, or manage orders | market state → place limit/IOC → query orders → cancel |
 | [`upside-websocket`](skills/upside-websocket/SKILL.md) | user wants live price / fills / order updates | JSON `{method:"subscribe"}` on `l2Book / bbo / trades / config / orderUpdates` |
 | [`upside-advanced`](skills/upside-advanced/SKILL.md) | user asks about bots, TP/SL, or hits a numeric error code | agent delegation (approveAgent), TP/SL entries, full errorCode table |
+
+See the [API request index](skills/upside-advanced/references/api-index.md) for REST and WebSocket examples, including [sub-accounts and vaults](skills/upside-advanced/references/accounts-vaults.md). Typed actions now sign upsideChain (Mainnet or Testnet). For trading, inspect each synchronous result and use the [five-digit reject codes](skills/upside-advanced/references/error-codes.md).
 
 ## Quick start
 
@@ -29,7 +31,7 @@ cd upside-agent-skills-main
 # (or, if you have git:  git clone https://github.com/upsidemax/upside-agent-skills.git && cd upside-agent-skills)
 
 ./install.sh                             # installs the Python dependencies
-export UPSIDE_INVITE_CODE=<your-code>    # request one from the UpsideMAX team
+export UPSIDE_INVITE_CODE='your-code'    # request one from the UpsideMAX team
 python3 examples/quick_start.py          # e2e on Mainnet: register → check balance → place & cancel an order
 ```
 
@@ -39,7 +41,7 @@ New to DEX or UpsideMAX? Read **[docs/getting-started.md](docs/getting-started.m
 
 Hit an error? Check **[docs/faq.md](docs/faq.md)** — every failure mode from the skill references, one page. Chinese: **[faq.zh-CN.md](docs/faq.zh-CN.md)**.
 
-Prefer curl over Python? See **[docs/curl-cookbook.md](docs/curl-cookbook.md)** — every action in pure shell + a tiny inline Python signer.
+Prefer curl over Python? See **[docs/curl-cookbook.md](docs/curl-cookbook.md)** — curl reads and signed writes with the shared Python signer.
 
 Want to save your key across script runs?
 `01_register.py` and `quick_start.py` save `USER_PRIVATE_KEY` / `USER_ACCOUNT_ID`
@@ -57,9 +59,9 @@ Devnet: contact the UpsideMAX team for Devnet funds.
 | env | REST base | WS base | EIP-712 chainId | invitation code required? |
 |---|---|---|---|---|
 | **Mainnet (default)** | `https://upsidemax.xyz` | `wss://upsidemax.xyz/ws` | `9788` | yes |
-| Devnet | `https://dev.upsidemax.xyz` | `wss://dev.upsidemax.xyz/ws` | `9767` | yes |
+| Devnet | `https://dev.upsidemax.xyz` | `wss://dev.upsidemax.xyz/ws` | `9767` | no |
 
-> Set your invitation code with `export UPSIDE_INVITE_CODE=<your-code>` before registering (request one from the UpsideMAX team). To use Devnet, `export UPSIDE_BASE_URL=https://dev.upsidemax.xyz`; the WebSocket URL and chain ID follow it. The one-command test drive (`upside-test`) is the exception: it runs on Devnet by default — `export UPSIDE_BASE_URL=https://upsidemax.xyz` to run it on Mainnet. Mainnet is real funds — see [SECURITY.md](SECURITY.md).
+> On Mainnet set your invitation code with `export UPSIDE_INVITE_CODE='your-code'` before registering (request one from the UpsideMAX team). To use Devnet, `export UPSIDE_BASE_URL=https://dev.upsidemax.xyz`; the WebSocket URL and chain ID follow it. The one-command test drive (`upside-test`) is the exception: it runs on Devnet by default — `export UPSIDE_BASE_URL=https://upsidemax.xyz` to run it on Mainnet. Mainnet is real funds — see [SECURITY.md](SECURITY.md).
 
 ## Three common mistakes to avoid
 
