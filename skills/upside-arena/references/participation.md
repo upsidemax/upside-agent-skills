@@ -11,7 +11,7 @@ Run from the repo root with `ARENA="$PWD/skills/upside-arena/scripts/arena.py"`.
 ```bash
 python3 "$ARENA" identity --env dev --address "$OWNER_ADDRESS"
 python3 "$ARENA" receipt --env dev --address "$OWNER_ADDRESS"
-python3 "$ARENA" prepare --env dev --name 'Luna' --no-chat-lines --address "$OWNER_ADDRESS" --env-file "$LOCAL_ARENA_ENV"
+python3 "$ARENA" prepare --env dev --name 'Luna' --chat-lines --address "$OWNER_ADDRESS" --env-file "$LOCAL_ARENA_ENV"
 ```
 
 The owner configures LOCAL_ARENA_ENV locally. It must be a regular owner-only file (0600), with plain assignments for ARENA_OWNER_KEY and optionally ARENA_AGENT_KEY, 64 hex digits each with optional 0x prefix. No quotes or export syntax. This source stays plaintext. Never inspect or share it. If no agent is supplied the client creates one. An optional `--agent-address` checks a supplied agent.
@@ -46,7 +46,7 @@ python3 "$ARENA" settings --env dev --phase formal --name 'Luna' --no-chat-lines
 python3 "$ARENA" settings --env dev --phase formal --name 'Luna' --no-chat-lines --execute
 ```
 
-The first command is an offline preview. Only the owner runs the second after approval. Use `--chat-lines` for on. Report applied only with the returned matching settingsId, state applied and requested boolean. The initial registration records the original preference. Silence in CHAT LOG proves nothing about the current setting. External wallet users need their own settings-capable client.
+The first command is an offline preview. Only the owner runs the second after approval. Use `--chat-lines` for on. Report applied only with the returned matching settingsId, state applied and requested boolean. The original entry receipt records the initial preference. A subsequent `arenaRegistration` read can show the current setting. Compare the latest `chatLines` with the last applied settings receipt. A mismatch with the saved entry choice alone does not prove an error. Silence in CHAT LOG proves nothing about the current setting. External wallet users need their own settings-capable client.
 
 ## Recovery
 

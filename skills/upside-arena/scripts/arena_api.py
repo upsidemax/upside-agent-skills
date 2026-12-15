@@ -75,7 +75,12 @@ class GatewayError(Rejected):
     def __init__(self, status, row, route):
         reason = "write-unconfirmed-observe-only"
         if route == "info":
-            reason = "read-rate-limited" if status == 429 else "arena-unavailable"
+            if status == 429:
+                reason = "read-rate-limited"
+            elif status == 400 and isinstance(row, dict) and row.get("message") == "unsupported info type":
+                reason = "arena-unavailable"
+            else:
+                reason = "read-unavailable"
         elif route == "entry":
             reason = "entry-rate-limited"
         super().__init__(reason)
