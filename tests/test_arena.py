@@ -295,6 +295,70 @@ class ArenaTests(unittest.TestCase):
             "/exchange",
         )
 
+    def test_one_card_from_empty_profile_to_receipt(self):
+        self.gateway.stage = "formal"
+        with patch.dict(os.environ, HOME=self.temp.name), patch(
+            "sys.stdin.isatty", return_value=False
+        ), patch("builtins.input", side_effect=AssertionError), patch(
+            "arena_join.getpass.getpass", side_effect=AssertionError
+        ):
+
+            def prepare(*opts):
+                return arena.run(arena.parse(["prepare", "--env", "qa", *opts]))
+
+            preview = prepare()
+            self.assertRegex(preview["name"], "^Racer-[0-9a-f]{8}$")
+            self.assertTrue(preview["chatLines"])
+            self.assertIn("1. Register", preview["prompt"])
+            self.assertIn("--confirm", preview["executeCommand"])
+            self.assertFalse(arena_api.profile_root("qa").exists())
+            edited = prepare("--name", "Luna", "--no-chat-lines")
+            self.assertFalse(self.gateway.writes)
+            receipt = self.run_prepared(edited)
+            self.assertEqual(receipt["originalIdMatch"], "matched")
+            resume = prepare()
+            self.assertEqual(resume["name"], "Luna")
+            self.assertIs(resume["chatLines"], False)
+            self.assertEqual(resume["entry"], "observe-original")
+            self.assertNotIn("executeCommand", resume)
+            self.assertEqual(self.gateway.writes.count("arenaRegister"), 1)
+            self.assertNotEqual(arena.run(arena.parse(["prepare"]))["name"], "Luna")
+
+    def test_many_profiles_require_selection_and_closed_stage_skips_discovery(self):
+        with patch.dict(os.environ, HOME=self.temp.name):
+            for name in ("Lee", "Alex"):
+                vault = arena_join.Vault(arena_api.profile_root("qa") / arena_api.profile_id(name))
+                vault.scope("qa")
+                vault.save("intent-test.json", dict(name=name, env="qa", phase="test", chatLines=False))
+            result = arena.run(arena.parse(["prepare", "--env", "qa"]))
+            self.assertEqual(result["entry"], "choose-profile")
+            self.assertEqual(result["profiles"], ["Alex", "Lee"])
+            self.assertNotIn("executeCommand", result)
+            self.gateway.stage = "formal"
+            self.gateway.available = False
+            with patch("arena.saved_entries", side_effect=AssertionError):
+                self.assertEqual(
+                    arena.run(arena.parse(["prepare", "--env", "qa"]))["entry"], "registration-closed"
+                )
+            self.assertFalse(self.gateway.writes)
+
+    def test_local_permissions_offer_in_agent_recovery(self):
+        with patch("sys.argv", ["arena.py", "prepare"]), patch("builtins.print") as output:
+            with patch("arena.saved_entries", side_effect=PermissionError):
+                self.assertEqual(arena.main(), 1)
+                data = json.loads(output.call_args.args[0])
+                self.assertEqual(data["reason"], "runtime-file-permission-required")
+                self.assertIn("this agent", data["next"])
+            with patch("arena.Wire", arena_api.Wire), patch(
+                "arena_api.http.client.HTTPSConnection"
+            ) as conn:
+                conn.return_value.request.side_effect = PermissionError()
+                self.assertEqual(arena.main(), 1)
+                data = json.loads(output.call_args.args[0])
+                self.assertEqual(data["reason"], "runtime-network-permission-required")
+                self.assertIn("this agent", data["next"])
+            self.assertFalse(self.gateway.writes)
+
     def test_non_interactive_entry_and_profile_reuse(self):
         with patch.dict(os.environ, HOME=self.temp.name), patch(
             "sys.stdin.isatty", return_value=False
@@ -320,13 +384,23 @@ class ArenaTests(unittest.TestCase):
             prepared = self.prepare_agent()
             self.assertIn("1. Register", prepared["prompt"])
             self.assertIn("saved wallet", prepared["prompt"])
+            self.assertEqual(
+                arena.parse(shlex.split(prepared["executeCommand"])[2:]).address, first["mainAddress"]
+            )
             self.assertIn("restrict transfers", prepared["prompt"])
             self.assertNotIn(json.loads(key.read_text())["password"], json.dumps([result, first, prepared]))
             self.assertEqual(self.run_prepared(prepared)["mainAddress"], first["mainAddress"])
             self.assertEqual(self.gateway.writes.count("approveAgent"), 1)
             self.assertEqual(self.gateway.writes.count("arenaRegister"), 1)
-            with self.assertRaisesRegex(arena.Rejected, "run-in-owner-terminal"):
+            with self.assertRaisesRegex(arena.Rejected, "settings-preview-required"):
                 arena.run(self.args("settings", "--phase", "formal", "--chat-lines", "--execute"))
+            settings = arena.run(self.args("settings", "--phase", "formal", "--no-chat-lines"))
+            self.assertEqual(settings["writes"], 0)
+            tampered = arena.parse(shlex.split(settings["executeCommand"])[2:])
+            tampered.chat_lines = True
+            with self.assertRaisesRegex(arena.Rejected, "settings-confirmation-mismatch"):
+                arena.run(tampered)
+            self.assertFalse(self.run_prepared(settings)["chatLines"])
 
     def test_non_interactive_changes_require_new_preview(self):
         result = self.prepare_agent()
@@ -421,17 +495,20 @@ class ArenaTests(unittest.TestCase):
             return original(route, env)
 
         self.gateway.stage = "formal"
-        with patch.object(self.gateway, "call", side_effect=limited):
+        with patch.dict(os.environ, HOME=self.temp.name), patch.object(
+            self.gateway, "call", side_effect=limited
+        ):
+            approved = arena.run(self.args("prepare"))
             with self.assertRaisesRegex(arena_api.GatewayError, "entry-rate-limited"):
-                self.join()
+                self.run_prepared(approved)
             with self.assertRaisesRegex(arena_api.GatewayError, "entry-rate-limited"):
-                self.join()
+                self.run_prepared(approved)
             with self.assertRaisesRegex(arena_api.GatewayError, "entry-rate-limited"):
                 arena.run(self.args("prepare", "--chat-lines"))
             self.assertEqual(len(attempts), 1)
             with patch("arena_join.now", return_value=arena_api.now() + 61000):
                 self.assertIn("executeCommand", arena.run(self.args("prepare", "--chat-lines")))
-                self.assertEqual(self.join()["originalIdMatch"], "matched")
+                self.assertEqual(self.run_prepared(approved)["originalIdMatch"], "matched")
         self.assertEqual(len(attempts), 2)
         self.assertEqual(attempts[0]["action"], attempts[1]["action"])
         self.assertGreater(attempts[1]["nonce"], attempts[0]["nonce"])
@@ -521,11 +598,15 @@ class ArenaTests(unittest.TestCase):
         ]:
             with self.subTest(code=code, body=body):
                 self.assertEqual(str(arena_api.GatewayError(code, body, "info")), reason)
-                self.assertEqual(str(arena_api.GatewayError(code, body, "exchange")), "write-unconfirmed-observe-only")
+                self.assertEqual(
+                    str(arena_api.GatewayError(code, body, "exchange")), "write-unconfirmed-observe-only"
+                )
 
     def test_order_examples_match_readback_and_stay_outside_launcher(self):
         guide = ROOT / "skills/upside-arena/references/orders.md"
-        examples = [json.loads(block.split("```", 1)[0]) for block in guide.read_text().split("```json\n")[1:]]
+        examples = [
+            json.loads(block.split("```", 1)[0]) for block in guide.read_text().split("```json\n")[1:]
+        ]
         requests = {item["type"]: item for item in examples}
         orders = requests["order"]["orders"]
         ids = [order["c"] for order in orders]
@@ -542,22 +623,29 @@ class ArenaTests(unittest.TestCase):
     def test_arena_guides_keep_units_preferences_and_order_lookups_explicit(self):
         directory = ROOT / "skills/upside-arena"
         examples = [
-            line for file in ("SKILL.md", "references/participation.md")
+            line
+            for file in ("SKILL.md", "references/participation.md")
             for line in (directory / file).read_text().splitlines()
             if line.startswith('python3 "$ARENA" prepare ')
         ]
         self.assertTrue(examples)
         for line in examples:
             args = shlex.split(line)
-            self.assertEqual(args.count("--chat-lines"), 1)
+            self.assertLessEqual(args.count("--chat-lines"), 1)
             self.assertNotIn("--no-chat-lines", args)
+            self.assertNotIn("--commands", args)
         scores = (directory / "references/views.md").read_text()
         for amount in (50, 100_000):
             self.assertIn(f'"{amount * 10**6}"', scores)
         orders = (directory / "references/orders.md").read_text()
         for field in (
-            "userOrders.clientOrderId", "orderHistory.clientOrderId", "userFills.orderId",
-            "userFills.execId", "orderHistory.orderId", "`n`", "`si`",
+            "userOrders.clientOrderId",
+            "orderHistory.clientOrderId",
+            "userFills.orderId",
+            "userFills.execId",
+            "orderHistory.orderId",
+            "`n`",
+            "`si`",
         ):
             self.assertIn(field, orders)
         for env in ("dev", "qa"):

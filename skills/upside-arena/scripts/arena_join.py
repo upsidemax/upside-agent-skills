@@ -586,7 +586,8 @@ def settings(a, vault, wire):
         and receipt.get("state") == ("registered" if a.phase == "formal" else "accepted"),
         "entry-unverified",
     )
-    confirm(a, "Change automatic reactions only.")
+    if a.confirm is None:
+        confirm(a, "Change automatic reactions only.")
     owner = Signer(vault.decrypt(vault_password(a, vault))["owner"])
     need(owner.address == intent["owner"], "signer-address-mismatch")
     ident = "arena-" + secrets.token_hex(16)
@@ -612,6 +613,8 @@ def vault_password(a, vault, *, create=False):
     if getattr(a, "passphrase_file", None):
         try:
             password = private_read(a.passphrase_file, 4096).decode().rstrip("\r\n")
+        except PermissionError:
+            raise
         except (OSError, UnicodeError):
             raise Rejected("invalid-passphrase-file") from None
         need(
