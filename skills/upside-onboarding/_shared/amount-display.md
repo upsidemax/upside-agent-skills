@@ -88,4 +88,4 @@ Every amount MUST carry its unit token: `USDT`, `USD`, or the contract's `settle
 
 ## Language / locale
 
-Match the user's language. If ambiguous, default to English. Numbers use `1,234.56` (comma thousands, period decimal). If the user is writing in a locale that uses `1.234,56`, follow their convention.
+Use English. Numbers use `1,234.56` (comma thousands, period decimal). If the user is writing in a locale that uses `1.234,56`, follow their convention.

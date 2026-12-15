@@ -1,6 +1,6 @@
 ---
 name: upside-test
-description: "UpsideMAX guided experience — the ONE entry skill that lets a user try the product end-to-end in single commands, no setup. When it fires, show the flow menu, then run one wrapped flow per request with sensible defaults (don't interrogate the user for parameters). Trigger when the user says: try it / let me try / demo / show me / walk me through / experience / play with / give it a go / quick demo / one-click / take me through / I just want to see it work / can I test / 体验 / 试用 / 试一下 / 演示 / 走一遍 / 带我用一下 / 快速体验 / 一键体验 / 我想试试 / 直接跑一下 / 能演示吗. Wraps register, balance, order, positions, orders, cancel, and live WebSocket into single commands (Devnet by default, Mainnet optional); routes to upside-onboarding / upside-trading / upside-websocket / upside-advanced for depth."
+description: "UpsideMAX guided experience — the ONE entry skill that lets a user try the product end-to-end in single commands, no setup. When it fires, show the flow menu, then run one wrapped flow per request with sensible defaults (don't interrogate the user for parameters). Trigger when the user says: try it / let me try / demo / show me / walk me through / experience / play with / give it a go / quick demo / one-click / take me through / I just want to see it work / can I test. Wraps register, balance, order, positions, orders, cancel, and live WebSocket into single commands (Devnet by default, Mainnet optional); routes to upside-onboarding / upside-trading / upside-websocket / upside-advanced for depth."
 license: MIT
 metadata:
   author: upside-agent-skills
@@ -52,8 +52,8 @@ brevity — expand it to the absolute path above.
    `3`) or a flow name — run that flow by passing the number (`play.py 3`) or the
    name (`play.py status`). **After every flow finishes, run `menu` again and show
    the numbered list** so the user always picks the next action by number — keep
-   every turn menu-driven. **Shortcut:** if the user already said "try it" /
-   "让我体验" / "我想试试", skip the menu and run `full` directly (account → balance →
+   every turn menu-driven. **Shortcut:** if the user already said "try it" or
+   "let me try it", skip the menu and run `full` directly (account → balance →
    a resting limit order placed and cancelled) — but first apply the invitation
    code rule in step 2 if it will register.
 2. **Devnet registration needs no invitation code.** For Mainnet registration have the user set `UPSIDE_INVITE_CODE` locally. Reuse an existing session. Never place a Mainnet demo order without explicit authorization.
@@ -65,9 +65,7 @@ brevity — expand it to the absolute path above.
    user for price/size/contract. Only pass `--flags` if they explicitly ask to
    customize (e.g. "sell instead of buy", "size 5"). On Mainnet, never place an
    order the user did not ask for.
-5. **Match the user's language.** Pass `--lang zh` when the user writes Chinese
-   (or set `UPSIDE_LANG=zh`) so the script prints natively; otherwise relay its
-   plain-language output and its `→ Next:` hint in the user's language. The output
+5. **Use English.** Relay the summary and its `→ Next:` hint. The output
    is friendly by design (`✓ Order placed…`, `🎯 It filled…`) — never surface raw
    flags / HTTP codes / JSON unless the user asks for the technical detail.
 6. **Refer to the account only by its wallet address — never the internal account
@@ -80,20 +78,20 @@ brevity — expand it to the absolute path above.
 
 | Flow | Command | What the user sees |
 | --- | --- | --- |
-| 一键全流程 Full | `play.py full` | account → balance → a post-only buy 20% below the mark, then cancellation attempted |
-| 注册 Register | `play.py register` | New wallet → register → balance check (the key is saved locally, never shown) |
-| 下单 Order | `play.py order` | Places a trade (auto-registers first); says whether it filled or is resting |
-| 平仓 Close | `play.py close` | Closes any open position |
-| 查询账户 Status | `play.py status` | Wallet, balance, open positions |
-| 查询订单 Orders | `play.py orders` | Resting/open orders with their `id` |
-| 查询仓位 Positions | `play.py positions` | Open positions + balances |
-| 撤单 Cancel | `play.py cancel --all` | Cancels one (`--oid N`) or all open orders |
-| 实时行情 Live stream | `play.py ws trades` | Pretty-printed live feed (`l2Book`/`bbo`/`trades`/`candle`) |
-| 价格滚动 Ticker | `play.py ticker` | A compact live mark/bid/ask ticker |
-| 概念讲解 Explain | `play.py explain leverage` | Plain explanation (perp/leverage/limit/market/margin/funding/mark/tif) |
-| 导览 Tour | `play.py tour` | Narrated walkthrough, then runs `full` |
-| 导出 Export | `play.py export` | Saves the wallet to `.env` (mode 600) so the `examples/` scripts use this account |
-| 重置 Reset | `play.py reset` | Moves the session wallet aside (to a timestamped backup file) and starts fresh |
+| Full | `play.py full` | account → balance → a post-only buy 20% below the mark, then cancellation attempted |
+| Register | `play.py register` | New wallet → register → balance check (the key is saved locally, never shown) |
+| Order | `play.py order` | Places a trade (auto-registers first); says whether it filled or is resting |
+| Close | `play.py close` | Closes any open position |
+| Status | `play.py status` | Wallet, balance, open positions |
+| Orders | `play.py orders` | Resting/open orders with their `id` |
+| Positions | `play.py positions` | Open positions + balances |
+| Cancel | `play.py cancel --all` | Cancels one (`--oid N`) or all open orders |
+| Live stream | `play.py ws trades` | Pretty-printed live feed (`l2Book`/`bbo`/`trades`/`candle`) |
+| Ticker | `play.py ticker` | A compact live mark/bid/ask ticker |
+| Explain | `play.py explain leverage` | Plain explanation (perp/leverage/limit/market/margin/funding/mark/tif) |
+| Tour | `play.py tour` | Narrated walkthrough, then runs `full` |
+| Export | `play.py export` | Saves the wallet to `.env` (mode 600) so the `examples/` scripts use this account |
+| Reset | `play.py reset` | Moves the session wallet aside (to a timestamped backup file) and starts fresh |
 
 **Recommended first experience:** `full` — it uses a post-only order. A resting order can fill before cancellation.
 
@@ -103,7 +101,6 @@ brevity — expand it to the absolute path above.
 - `play.py order --show-code` (still submits an order) — also print the unsigned action and sync setting (bridge to real integration)
 - `play.py order --again` — repeat your last order's parameters
 - `play.py ws candle --asset 1 --interval 1m --duration 30`
-- `--lang zh` on any command for native Chinese output
 
 ## Things to tell the user (so results aren't confusing)
 

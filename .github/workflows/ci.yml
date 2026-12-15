@@ -12,6 +12,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Check tracked content for Han characters and CJK punctuation
+        run: |
+          if LC_ALL=C.UTF-8 git grep -nIP '[\p{Han}\x{3000}-\x{303f}\x{ff01}-\x{ff60}]'; then
+            echo "Use English in repository content."
+            exit 1
+          else
+            test "$?" -eq 1
+          fi
       - name: Verify each SKILL.md has YAML frontmatter with name + description
         run: |
           fail=0

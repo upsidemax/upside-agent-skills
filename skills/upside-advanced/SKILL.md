@@ -1,6 +1,6 @@
 ---
 name: upside-advanced
-description: "UpsideMAX advanced — sub-accounts / 子账户, vaults / 金库, chain queries / 链上查询, agent delegation, TP/SL and error codes. Trigger when the user says: run a bot / trading bot / delegate trading / approve agent / revoke agent / API key for bot / grant trading permission / hot wallet / cold wallet / take profit / stop loss / TP/SL / trigger / conditional order / trailing stop / what does errorCode N mean / why was my request rejected / decode error / 代理签名 / 授权机器人 / 止盈 / 止损 / 条件单 / 错误码含义."
+description: "UpsideMAX advanced — sub-accounts, vaults, chain queries, agent delegation, TP/SL and error codes. Trigger when the user says: run a bot / trading bot / delegate trading / approve agent / revoke agent / API key for bot / grant trading permission / hot wallet / cold wallet / take profit / stop loss / TP/SL / trigger / conditional order / trailing stop / what does errorCode N mean / why was my request rejected / decode error."
 license: MIT
 metadata:
   author: upside-agent-skills
@@ -27,12 +27,12 @@ Match intent, open one reference. If multiple match (e.g. "my bot got errorCode 
 
 | User Intent | Reference |
 | --- | --- |
-| subAccounts / createSubAccount / 子账户 / vaultDeposit / vaultRedeem / LP / MM / 金库 | [accounts and vaults](references/accounts-vaults.md) |
-| validators / appHashVotes / proposalStatus / operatorGrants / chain queries / 链上查询 / API request fields | [API index](references/api-index.md) |
-| grant trading key to a bot / hot key / delegate / approve agent / revoke agent / 授权机器人 / 冷钱包代签 | [agent-delegation](references/agent-delegation.md) |
-| stop loss / take profit / TP / SL / trigger / conditional / bracket order / 止盈 / 止损 / 条件单 | [tpsl](references/tpsl.md) |
-| errorCode <n> / what does <code> mean / why <error> / decode error / 错误码 <n> / 什么意思 | [error-codes](references/error-codes.md) |
-| list my agents / see my bot keys / userAgents / 查代理 | [agent-delegation](references/agent-delegation.md) (list section) |
+| subAccounts / createSubAccount / vaultDeposit / vaultRedeem / LP / MM | [accounts and vaults](references/accounts-vaults.md) |
+| validators / appHashVotes / proposalStatus / operatorGrants / chain queries / API request fields | [API index](references/api-index.md) |
+| grant trading key to a bot / hot key / delegate / approve agent / revoke agent | [agent-delegation](references/agent-delegation.md) |
+| stop loss / take profit / TP / SL / trigger / conditional / bracket order | [tpsl](references/tpsl.md) |
+| errorCode <n> / what does <code> mean / why <error> / decode error | [error-codes](references/error-codes.md) |
+| list my agents / see my bot keys / userAgents | [agent-delegation](references/agent-delegation.md) (list section) |
 | my TP triggered but I got errorCode 10015 / conditional was untriggered | [tpsl](references/tpsl.md) + [error-codes](references/error-codes.md) |
 
 ## Pre-flight

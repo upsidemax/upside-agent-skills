@@ -1,6 +1,6 @@
 ---
 name: upside-websocket
-description: "UpsideMAX real-time streams — the single skill for WebSocket subscriptions. Trigger when the user says: stream / subscribe / live price / real-time / watch the book / watch trades / listen to fills / order stream / websocket / WS / push / feed / allMarkets / ticker / userAccount / openOrders / userFills / userVaultUpdates / candle stream / 订阅 / 实时 / 推送 / 行情推送 / 监听. The subscribe protocol uses `{method:\"subscribe\", subscription:{…}}`; the `msg:Subscribe` form is not supported."
+description: "UpsideMAX real-time streams — the single skill for WebSocket subscriptions. Trigger when the user says: stream / subscribe / live price / real-time / watch the book / watch trades / listen to fills / order stream / websocket / WS / push / feed / allMarkets / ticker / userAccount / openOrders / userFills / userVaultUpdates / candle stream. The subscribe protocol uses `{method:\"subscribe\", subscription:{…}}`; the `msg:Subscribe` form is not supported."
 license: MIT
 metadata:
   author: upside-agent-skills
@@ -27,15 +27,15 @@ Match the intent, open **one** reference, use its Workflow. Payload shapes are d
 
 | User Intent | Reference |
 | --- | --- |
-| how does the subscribe message look / protocol / envelope / 协议 | [websocket-protocol](references/websocket-protocol.md) |
-| which channels exist / channel list / what can I subscribe to / 频道列表 | [channels](references/channels.md) |
-| stream order book / watch bids and asks / l2 / depth / 盘口订阅 | [channels](references/channels.md) (l2Book row) |
+| how does the subscribe message look / protocol / envelope | [websocket-protocol](references/websocket-protocol.md) |
+| which channels exist / channel list / what can I subscribe to | [channels](references/channels.md) |
+| stream order book / watch bids and asks / l2 / depth | [channels](references/channels.md) (l2Book row) |
 | best bid offer / top of book / bbo | [channels](references/channels.md) (bbo row) |
-| trades feed / tape / print stream / 成交流 | [channels](references/channels.md) (trades row) |
-| candles / OHLCV stream / K 线 | [channels](references/channels.md) (candle row) |
-| config changes / new coin listed / fee update / 配置变更 | [channels](references/channels.md) (config row) |
-| my order updates / my fills / order lifecycle / 我的订单推送 | [channels](references/channels.md) (orderUpdates row) |
-| what does a payload look like / sample response / 消息示例 | [payload-samples](references/payload-samples.md) |
+| trades feed / tape / print stream | [channels](references/channels.md) (trades row) |
+| candles / OHLCV stream | [channels](references/channels.md) (candle row) |
+| config changes / new coin listed / fee update | [channels](references/channels.md) (config row) |
+| my order updates / my fills / order lifecycle | [channels](references/channels.md) (orderUpdates row) |
+| what does a payload look like / sample response | [payload-samples](references/payload-samples.md) |
 | I'm sending Subscribe but nothing comes back | [websocket-protocol](references/websocket-protocol.md#frame-format-reference) — the `Subscribe` form is not supported |
 
 ## Pre-flight

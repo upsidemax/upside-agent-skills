@@ -26,9 +26,7 @@ State lives in `~/.upside_test.<host>.json` — one file per environment
 
 Output is **plain-language** (`✓ Order placed…`, `💰 … available to trade`) — raw HTTP
 codes / JSON are intentionally hidden. Every standalone flow ends with a
-`→ Next:` suggestion. Relay these to the user in their language.
-
-A global `--lang en|zh` (or env `UPSIDE_LANG`) switches the output language.
+`→ Next:` suggestion. Relay these in English.
 
 | Command | Flags (defaults) | Does | Key output |
 | --- | --- | --- | --- |

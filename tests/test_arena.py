@@ -146,7 +146,7 @@ class ArenaTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.state = Path(self.temp.name) / "private"
-        self.name = "小明's Agent"
+        self.name = "Renée's Agent"
         for mock in (
             patch("arena.Wire", return_value=self.gateway),
             patch("sys.stdin.isatty", return_value=True),

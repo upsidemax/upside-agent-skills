@@ -2,6 +2,8 @@
 
 This file tells any AI coding agent (Claude Code, Codex, Cursor, opencode, generic ChatGPT copy-paste) how to route user requests to the skills in this repo.
 
+Use English for all skill instructions, examples, and responses. Preserve user-supplied values and API identifiers exactly.
+
 ## Load order
 
 At session start, load the six `SKILL.md` files (start with `upside-test` —
@@ -22,12 +24,12 @@ Each has a YAML frontmatter `description` field that lists the trigger phrases. 
 
 | user says … | route to |
 |---|---|
-| "Arena" / "竞技场" / "活动报名" / "比赛测试金" / "比赛排行" / "CHAT LOG" | `upside-arena` first, including requests to try or register for Arena |
-| "try it" / "let me experience it" / "demo" / "just show me" / "体验" / "试用" / "我想试试" | `upside-test` (runs a full guided flow) |
+| "Arena" / "event registration" / "campaign test funds" / "leaderboard" / "CHAT LOG" | `upside-arena` first, including requests to try or register for Arena |
+| "try it" / "let me experience it" / "demo" / "just show me" | `upside-test` (runs a full guided flow) |
 | "create an account" / "sign me up" / "register" / "I want to trade but have no account" | `upside-onboarding` |
 | "buy X" / "sell Y" / "place a limit order" / "cancel my order" / "check my orders" / "what's the BTC price" | `upside-trading` |
 | "stream fills" / "subscribe to trades" / "watch the order book" / "listen to my order updates" | `upside-websocket` |
-| "subAccounts" / "vaults" / "链上查询" / "金库" / "子账户" | `upside-advanced` |
+| "subAccounts" / "vaults" / "chain queries" | `upside-advanced` |
 | "give my bot permission to trade" / "TP/SL" / "stop loss" / "what does errorCode 10021 mean" | `upside-advanced` |
 
 For Arena, run only the bundled Arena launcher. Dev is the public target. QA is for explicitly requested internal testing. Skip the generic preflight, onboarding and test drive below. Never fall back to another environment if the route is unavailable.

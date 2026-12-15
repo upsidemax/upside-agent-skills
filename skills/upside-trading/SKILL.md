@@ -1,6 +1,6 @@
 ---
 name: upside-trading
-description: "UpsideMAX trading — the single skill for market data, order placement, order management, orderHistory, userFills, ticker, candleSnapshot, funding flows, 成交历史 and cancellation. Trigger when the user says: buy X / sell X / place order / limit order / market order / IOC / GTC / post-only / cancel order / cancel all / modify order / change my order / what's the price of / show BTC price / order book / bid / ask / market state / my open orders / my orders / what orders do I have / update leverage / change leverage / 下单 / 挂单 / 撤单 / 取消订单 / 查订单 / 行情 / 盘口 / 修改订单 / 改杠杆."
+description: "UpsideMAX trading — the single skill for market data, order placement, order management, orderHistory, userFills, ticker, candleSnapshot, funding flows, trade history and cancellation. Trigger when the user says: buy X / sell X / place order / limit order / market order / IOC / GTC / post-only / cancel order / cancel all / modify order / change my order / what's the price of / show BTC price / order book / bid / ask / market state / my open orders / my orders / what orders do I have / update leverage / change leverage."
 license: MIT
 metadata:
   author: upside-agent-skills
@@ -27,15 +27,15 @@ Match the intent, open **one** reference, execute its Workflow. Never guess fiel
 
 | User Intent | Reference |
 | --- | --- |
-| what's the price / show market / mark price / index price / oracle price / 行情 | [market-state](references/market-state.md) |
-| order book / bids / asks / depth / 盘口 / 挂单深度 | [market-state](references/market-state.md) (l2Book section) |
-| place order / buy / sell / limit / IOC / GTC / market / 下单 / 挂单 | [place-order](references/place-order.md) |
-| ticker / candleSnapshot / orderHistory / ordersByIds / ordersByCloids / userFills / userFundingFlows / 成交历史 / 资金流水 | [API index](../upside-advanced/references/api-index.md#info) |
-| modify order / change price/size / 修改订单 | [place-order](references/place-order.md) (modify section) |
-| cancel one order / cancel by cloid / 撤单 | [cancel-order](references/cancel-order.md) |
-| cancel all / cancel every order on a contract / 一键撤 | [cancel-order](references/cancel-order.md) (cancelAll section) |
-| show my open orders / list orders / 查订单 / 我的订单 | [user-orders](references/user-orders.md) |
-| update leverage / change leverage / isolate a position / 改杠杆 | [place-order](references/place-order.md) (updateLeverage section) |
+| what's the price / show market / mark price / index price / oracle price | [market-state](references/market-state.md) |
+| order book / bids / asks / depth | [market-state](references/market-state.md) (l2Book section) |
+| place order / buy / sell / limit / IOC / GTC / market | [place-order](references/place-order.md) |
+| ticker / candleSnapshot / orderHistory / ordersByIds / ordersByCloids / userFills / userFundingFlows | [API index](../upside-advanced/references/api-index.md#info) |
+| modify order / change price/size | [place-order](references/place-order.md) (modify section) |
+| cancel one order / cancel by cloid | [cancel-order](references/cancel-order.md) |
+| cancel all / cancel every order on a contract | [cancel-order](references/cancel-order.md) (cancelAll section) |
+| show my open orders / list orders | [user-orders](references/user-orders.md) |
+| update leverage / change leverage / isolate a position | [place-order](references/place-order.md) (updateLeverage section) |
 
 ## Pre-flight
 
