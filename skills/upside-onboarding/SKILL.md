@@ -1,6 +1,6 @@
 ---
 name: upside-onboarding
-description: "UpsideMAX first-time onboarding — the single skill for creating an account, checking whether it is funded, and verifying balance (Mainnet by default, or Devnet). Trigger when the user says: register / sign up / create account / new account / I want to trade / I have no account yet / how do I start / open an account / fund my account / where's my balance / why is my balance zero / check my USDC / show my balance / verify my funds / invite code / invitation code / 邀请码 / 注册账户 / 我要交易 / 我的余额 / 查余额 / 余额为零. Prerequisite skill for upside-trading."
+description: "UpsideMAX first-time onboarding — the single skill for creating an account, checking whether it is funded, and verifying balance (Mainnet by default, or Devnet). Trigger when the user says: register / sign up / create account / new account / I want to trade / I have no account yet / how do I start / open an account / fund my account / where's my balance / why is my balance zero / check my USDC / show my balance / verify my funds / invite code / invitation code. Prerequisite skill for upside-trading."
 license: MIT
 metadata:
   author: upside-agent-skills
@@ -29,12 +29,12 @@ Match the user's intent to a row and **open that row's linked file first** — i
 
 | User Intent | Reference |
 | --- | --- |
-| accountByAddress / userMarketDeployers / 查账户地址 | [API index](../upside-advanced/references/api-index.md#info) |
-| register / create account / sign up / new account / 注册 / 开户 | [register](references/register.md) |
-| balance is zero / fund my account / where's my USDC / 余额为零 / 怎么入金 | [funding](references/funding.md) |
-| check balance / show my funds / verify balance / 查余额 / 我有多少 USDT / 我有多少 USDC | [query-account](references/query-account.md) |
-| what's the settle coin / USDT or USDC / what contracts exist / list coins / 结算币是啥 / 有哪些合约 | [configs](references/configs.md) |
-| I want to trade but have no account / start from zero / 从零开始 | run register → funding → query-account (settle coin auto-detected via configs) |
+| accountByAddress / userMarketDeployers | [API index](../upside-advanced/references/api-index.md#info) |
+| register / create account / sign up / new account | [register](references/register.md) |
+| balance is zero / fund my account / where's my USDC | [funding](references/funding.md) |
+| check balance / show my funds / verify balance | [query-account](references/query-account.md) |
+| what's the settle coin / USDT or USDC / what contracts exist / list coins | [configs](references/configs.md) |
+| I want to trade but have no account / start from zero | run register → funding → query-account (settle coin auto-detected via configs) |
 
 ## Pre-flight
 

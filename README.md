@@ -15,7 +15,7 @@ Each skill is a single Markdown file (`SKILL.md`) with a YAML frontmatter header
 | skill | when to activate | main flow |
 |---|---|---|
 | [`upside-arena`](skills/upside-arena/SKILL.md) | join or follow Upside Arena | check stage → prepare entry → verify receipt, HP and standings |
-| [`upside-test`](skills/upside-test/SKILL.md) | user wants to **try / experience** the product ("let me try it", "体验") | one-command flows on **Devnet** (by default): register → balance → place & cancel an order, plus live market, explain, tour |
+| [`upside-test`](skills/upside-test/SKILL.md) | user wants to **try / experience** the product ("let me try it", "give me a demo") | one-command flows on **Devnet** (by default): register → balance → place & cancel an order, plus live market, explain, tour |
 | [`upside-onboarding`](skills/upside-onboarding/SKILL.md) | user has no account, or funds are 0 | register (Mainnet invitation) → check balance → fund the account if it is 0 |
 | [`upside-trading`](skills/upside-trading/SKILL.md) | user wants to trade, query price, or manage orders | market state → place limit/IOC → query orders → cancel |
 | [`upside-websocket`](skills/upside-websocket/SKILL.md) | user wants live price / fills / order updates | JSON `{method:"subscribe"}` on `l2Book / bbo / trades / config / orderUpdates` |
@@ -25,7 +25,7 @@ See the [API request index](skills/upside-advanced/references/api-index.md) for 
 
 ## Upside Arena
 
-Ask “Can I join Arena?” or “帮我查 Arena 赛程和排行榜”. The [Arena skill](skills/upside-arena/SKILL.md) uses Dev for public participation when the gateway is available. QA is reserved for explicit internal tests. The public deployment is independent of QA. An unavailable endpoint stops the flow.
+Ask “Can I join Arena?” or “Show me the Arena schedule and leaderboard”. The [Arena skill](skills/upside-arena/SKILL.md) uses Dev for public participation when the gateway is available. QA is reserved for explicit internal tests. The public deployment is independent of QA. An unavailable endpoint stops the flow.
 
 From the repository root, Python 3.9.2+ can run all three read-only commands without installing packages.
 
@@ -52,9 +52,9 @@ python3 examples/quick_start.py          # e2e on Mainnet: register → check ba
 
 > Only **Python 3.9+** is required. `curl`/`tar` (for the download) ship with macOS, Linux, and Windows 10+; `git` is optional.
 
-New to DEX or UpsideMAX? Read **[docs/getting-started.md](docs/getting-started.md)** first — 10-minute guided walkthrough with all the concepts (mo=0 vs MO=1, signer model, EIP-712 signing). Chinese: **[getting-started.zh-CN.md](docs/getting-started.zh-CN.md)**.
+New to DEX or UpsideMAX? Read **[docs/getting-started.md](docs/getting-started.md)** first — 10-minute guided walkthrough with all the concepts (mo=0 vs MO=1, signer model, EIP-712 signing).
 
-Hit an error? Check **[docs/faq.md](docs/faq.md)** — every failure mode from the skill references, one page. Chinese: **[faq.zh-CN.md](docs/faq.zh-CN.md)**.
+Hit an error? Check **[docs/faq.md](docs/faq.md)** — every failure mode from the skill references, one page.
 
 Prefer curl over Python? See **[docs/curl-cookbook.md](docs/curl-cookbook.md)** — curl reads and signed writes with the shared Python signer.
 
@@ -102,9 +102,7 @@ Devnet: contact the UpsideMAX team for Devnet funds.
 ├── .env.example         # copy to .env to persist your key across runs
 ├── docs/                # human-readable guides
 │   ├── getting-started.md          # 10-min guided tour (English)
-│   ├── getting-started.zh-CN.md    # 中文快速上手
 │   ├── faq.md                      # error decoder (English)
-│   ├── faq.zh-CN.md                # 常见问题（中文）
 │   └── curl-cookbook.md            # pure-shell recipes
 ├── examples/            # runnable Python scripts
 │   ├── common.py            # shared helpers (signing, HTTP, .env loader)

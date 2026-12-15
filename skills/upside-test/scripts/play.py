@@ -19,8 +19,6 @@ A session wallet is persisted per environment to ~/.upside_test.<host>.json
 Common commands:
   menu | register | full | order | close | positions | orders | cancel
   status | ws <channel> | ticker | explain <topic> | tour | export | reset
-
-Global option:  --lang en|zh   (or env UPSIDE_LANG) for native output language.
 """
 
 import argparse
@@ -79,12 +77,6 @@ _LEGACY_SESSION = Path.home() / ".upside_test.json"
 if _HOST == "dev.upsidemax.xyz" and not SESSION.exists() and _LEGACY_SESSION.exists():
     SESSION = _LEGACY_SESSION
 MD = 1  # market deployer used for trading
-LANG = os.environ.get("UPSIDE_LANG", "en")
-
-
-def L(en, zh):
-    """Pick a language variant. Keeps translations colocated with each message."""
-    return zh if LANG == "zh" else en
 
 
 # ── session wallet ───────────────────────────────────────────
@@ -220,21 +212,17 @@ def _sz_from_raw(raw, cid):
 
 def do_register():
     if BASE_URL != DEVNET_BASE_URL and not INVITE_CODE:
-        print(L("✗ No invitation code set. Request one from the UpsideMAX team, then set it and retry:",
-                "✗ 未设置邀请码。请向 UpsideMAX 团队索取,设置后重试:"))
+        print("✗ No invitation code set. Request one from the UpsideMAX team, then set it and retry:")
         print("    export UPSIDE_INVITE_CODE=<your-code>")
         sys.exit(1)
     pk, addr = new_wallet()
     aid = register_account(pk)
     if not aid:
-        print(L(f"✗ Registration failed. Check that {BASE_URL} is reachable, then retry.",
-                f"✗ 注册失败。请确认 {BASE_URL} 可访问后重试。"))
+        print(f"✗ Registration failed. Check that {BASE_URL} is reachable, then retry.")
         sys.exit(1)
     _new_session(pk, addr, aid)
-    print(L(f"🎉 Account created   (wallet {_short(addr)}, accountId {aid})",
-            f"🎉 账户已创建   （钱包 {_short(addr)}，accountId {aid}）"))
-    print(L(f"   The private key is saved in {SESSION} (readable only by you) — back it up; it is not shown here.",
-            f"   私钥保存在 {SESSION}（仅你可读）—— 请自行备份；这里不显示。"))
+    print(f"🎉 Account created   (wallet {_short(addr)}, accountId {aid})")
+    print(f"   The private key is saved in {SESSION} (readable only by you) — back it up; it is not shown here.")
     _funding_status(aid)
     return pk, addr, aid
 
@@ -243,16 +231,12 @@ def _funding_status(aid):
     """Report whether the account can trade. Returns the tradeable (MO=1) balance."""
     mo0, mo1 = get_balance(aid)
     if mo1 > 0:
-        print(L(f"💰 {format_amount(mo1)} available to trade.", f"💰 {format_amount(mo1)} 可交易。"))
+        print(f"💰 {format_amount(mo1)} available to trade.")
     elif mo0 > 0:
-        print(L(f"💰 {format_amount(mo0)} is at the chain level and not tradeable yet — move it in as margin "
-                "(enrollUserToMarketDeployer + lockCollateral).",
-                f"💰 {format_amount(mo0)} 在链上账本层、暂不可交易 —— 需先转入为保证金"
-                "（enrollUserToMarketDeployer + lockCollateral）。"))
+        print(f"💰 {format_amount(mo0)} is at the chain level and not tradeable yet — move it in as margin "
+                "(enrollUserToMarketDeployer + lockCollateral).")
     else:
-        print(L("⚠  " + FUNDING_HINT,
-                "⚠  账户余额为 0。" + ("请先向账户充值，然后重试。" if _HOST == "upsidemax.xyz"
-                                      else "Devnet 资金获取方式请联系 UpsideMAX 团队，然后重试。")))
+        print("⚠  " + FUNDING_HINT)
     return mo1
 
 
@@ -280,16 +264,14 @@ def _positions(aid):
 def _print_positions(aid):
     positions = _positions(aid)
     if not positions:
-        print(L("Positions none open.", "持仓：无"))
+        print("Positions none open.")
         return
-    print(L(f"Positions {len(positions)} open:", f"持仓 {len(positions)} 个："))
+    print(f"Positions {len(positions)} open:")
     for p in positions:
-        side = L("Long", "多") if p.get("isLongPosition") else L("Short", "空")
+        side = "Long" if p.get("isLongPosition") else "Short"
         sz = _sz_from_raw(p.get("size"), p.get("contractId"))
-        print(L(f"   {side} {sz} {_contract_name(p.get('contractId'))}"
-                f"  at {p.get('leverage')}x  (unrealized PnL {p.get('unrealizedPnl')})",
-                f"   {side} {sz} {_contract_name(p.get('contractId'))}"
-                f"  {p.get('leverage')}x  (未实现盈亏 {p.get('unrealizedPnl')})"))
+        print(f"   {side} {sz} {_contract_name(p.get('contractId'))}"
+                f"  at {p.get('leverage')}x  (unrealized PnL {p.get('unrealizedPnl')})")
 
 
 def _snapshot(aid):
@@ -297,120 +279,95 @@ def _snapshot(aid):
     mo0, mo1 = get_balance(aid)
     orders = _open_orders(aid)
     positions = _positions(aid)
-    print(L(f"   Account: {format_amount(mo1)} to trade · {len(orders)} open order(s) · {len(positions)} position(s)",
-            f"   账户：{format_amount(mo1)} 可交易 · {len(orders)} 个挂单 · {len(positions)} 个持仓"))
+    print(f"   Account: {format_amount(mo1)} to trade · {len(orders)} open order(s) · {len(positions)} position(s)")
 
 
 # ── flows ────────────────────────────────────────────────────
 
 # Numbered menu — the number is the selector (`play.py 1` == `play.py full`).
 _MENU = [
-    ("full",      "The whole trading lifecycle in ~30s   ← recommended first", "约 30 秒走完整个交易流程   ← 建议先试"),
-    ("order",     "Place a trade",                                     "下一笔单"),
-    ("status",    "Balance + open positions at a glance",              "一眼看余额和持仓"),
-    ("positions", "Your positions + all balances",                     "持仓 + 所有余额"),
-    ("orders",    "List your open orders",                             "列出你的挂单"),
-    ("close",     "Close your open position(s)",                       "平掉持仓"),
-    ("cancel",    "Cancel one or all open orders",                     "撤单（一个或全部）"),
-    ("ws",        "Watch a live feed (l2Book / bbo / trades / candle)", "看实时行情"),
-    ("ticker",    "A compact live price ticker",                       "精简的实时价格条"),
-    ("explain",   "Plain explanation of a concept",                    "大白话讲解一个概念"),
-    ("tour",      "Guided, narrated walkthrough",                      "带旁白的分步导览"),
-    ("register",  "Create a new account",                              "创建新账户"),
-    ("reset",     "Start over with a brand-new wallet",                "换全新钱包重来"),
+    ("full", "The whole trading lifecycle in ~30s   ← recommended first"),
+    ("order", "Place a trade"),
+    ("status", "Balance + open positions at a glance"),
+    ("positions", "Your positions + all balances"),
+    ("orders", "List your open orders"),
+    ("close", "Close your open position(s)"),
+    ("cancel", "Cancel one or all open orders"),
+    ("ws", "Watch a live feed (l2Book / bbo / trades / candle)"),
+    ("ticker", "A compact live price ticker"),
+    ("explain", "Plain explanation of a concept"),
+    ("tour", "Guided, narrated walkthrough"),
+    ("register", "Create a new account"),
+    ("reset", "Start over with a brand-new wallet"),
 ]
 
 
 def cmd_menu():
     sess = load_session()
     print("=" * 62)
-    env_en, env_zh = {"upsidemax.xyz": ("Mainnet — real funds", "主网 —— 真实资金"),
-                      "dev.upsidemax.xyz": ("Devnet", "Devnet")}.get(_HOST, (_HOST, _HOST))
-    print(L(f"UpsideMAX — Test Drive   ({env_en})", f"UpsideMAX — 体验场   （{env_zh}）"))
+    environment = {"upsidemax.xyz": "Mainnet — real funds", "dev.upsidemax.xyz": "Devnet"}.get(_HOST, _HOST)
+    print(f"UpsideMAX — Test Drive   ({environment})")
     print("=" * 62)
-    print(L("A decentralized perpetual-futures exchange — try the whole flow in single",
-            "去中心化永续合约交易所 —— 用编号一步步体验。"))
-    print(L("steps. Reply with a number below (or the flow name).",
-            "回复下面的编号即可（也可直接说名字）。"))
+    print("A decentralized perpetual-futures exchange — try the whole flow in single")
+    print("steps. Reply with a number below (or the flow name).")
     if sess and sess.get("account_id"):
         aid = sess["account_id"]
         _, mo1 = get_balance(aid)
-        print(L(f"\nSigned in as {_short(sess['address'])} · {format_amount(mo1)} to trade"
-                f" · {len(_open_orders(aid))} open order(s) · {len(_positions(aid))} position(s)",
-                f"\n当前钱包 {_short(sess['address'])} · {format_amount(mo1)} 可交易"
-                f" · {len(_open_orders(aid))} 挂单 · {len(_positions(aid))} 持仓"))
+        print(f"\nSigned in as {_short(sess['address'])} · {format_amount(mo1)} to trade"
+                f" · {len(_open_orders(aid))} open order(s) · {len(_positions(aid))} position(s)")
     else:
-        print(L("\nNo account yet — pick 1 (full) and it will register one for you.",
-                "\n还没有账户 — 选 1（full),会帮你注册一个。"))
+        print("\nNo account yet — pick 1 (full) and it will register one for you.")
     print()
-    for i, (name, en, zh) in enumerate(_MENU, 1):
-        print(f"  {i:>2}. {name:<9} {L(en, zh)}")
+    for i, (name, description) in enumerate(_MENU, 1):
+        print(f"  {i:>2}. {name:<9} {description}")
     print("=" * 62)
 
 
 _CONCEPTS = {
-    "perp": ("Perpetual future", "永续合约",
-             "A futures contract with no expiry — you hold a long/short as long as you keep margin. Price tracks the spot market via funding payments.",
-             "没有到期日的期货 — 只要保证金够,多空仓可一直持有。通过资金费率让价格贴近现货。"),
-    "leverage": ("Leverage", "杠杆",
-             "Trade a position larger than your collateral. 10x means $100 margin controls a $1,000 position — amplifies both gains and losses.",
-             "用小于仓位的保证金开更大的仓。10x 表示 100 保证金控 1000 仓位 — 盈亏同时放大。"),
-    "limit": ("Limit order", "限价单",
-             "An order at a price you choose. It rests in the book until the market reaches it (or you cancel).",
-             "指定价格的委托,挂在盘口等市场到价成交(或被你撤销)。"),
-    "market": ("Market order", "市价单",
-             "Fills immediately at the best available price. Fast, but you don't control the exact price.",
-             "以当前最优价立即成交。快,但不控制具体价格。"),
-    "margin": ("Margin", "保证金",
-             "Collateral locked to back a position. Cross margin shares one pool; isolated margin fences off a fixed amount per position.",
-             "为持仓抵押的资金。全仓共用一个池;逐仓给每个仓位单独隔离固定金额。"),
-    "funding": ("Funding", "资金费率",
-             "Periodic payments between longs and shorts that keep the perp price near spot. Paid roughly hourly on UpsideMAX.",
-             "多空之间的周期性付费,让永续价格贴近现货。UpsideMAX 大约每小时结算一次。"),
-    "mark": ("Mark price", "标记价格",
-             "A manipulation-resistant reference price used for PnL and liquidations — not the last trade price.",
-             "用于计算盈亏和清算的抗操纵参考价 — 不是最新成交价。"),
-    "tif": ("Time-in-force", "有效方式",
-             "How long an order lives: Gtc (rests until filled/cancelled), Ioc (fill now, cancel the rest), Alo (post-only).",
-             "订单存活方式:Gtc(挂到成交/撤销)、Ioc(立即成交剩余撤掉)、Alo(只挂单)。"),
+    "perp": ("Perpetual future", "A futures contract with no expiry — you hold a long/short as long as you keep margin. Price tracks the spot market via funding payments."),
+    "leverage": ("Leverage", "Trade a position larger than your collateral. 10x means $100 margin controls a $1,000 position — amplifies both gains and losses."),
+    "limit": ("Limit order", "An order at a price you choose. It rests in the book until the market reaches it (or you cancel)."),
+    "market": ("Market order", "Fills immediately at the best available price. Fast, but you don't control the exact price."),
+    "margin": ("Margin", "Collateral locked to back a position. Cross margin shares one pool; isolated margin fences off a fixed amount per position."),
+    "funding": ("Funding", "Periodic payments between longs and shorts that keep the perp price near spot. Paid roughly hourly on UpsideMAX."),
+    "mark": ("Mark price", "A manipulation-resistant reference price used for PnL and liquidations — not the last trade price."),
+    "tif": ("Time-in-force", "How long an order lives: Gtc (rests until filled/cancelled), Ioc (fill now, cancel the rest), Alo (post-only)."),
 }
 
 def cmd_explain(topic=None):
     if not topic or topic not in _CONCEPTS:
-        print(L("Explain a concept — try one of:", "解释一个概念 — 可选:"))
+        print("Explain a concept — try one of:")
         print("  " + " · ".join(_CONCEPTS))
         return
-    en_t, zh_t, en_d, zh_d = _CONCEPTS[topic]
-    print(f"{L(en_t, zh_t)} — {L(en_d, zh_d)}")
+    title, description = _CONCEPTS[topic]
+    print(f"{title} — {description}")
 
 
 def cmd_status():
     _, addr, aid = ensure_account(auto=False)
     if not aid:
-        print(L("No account yet. Say “try it” or run `register` to start.",
-                "还没有账户。说 “试试” 或运行 `register` 开始。"))
+        print("No account yet. Say “try it” or run `register` to start.")
         return
     mo0, mo1 = get_balance(aid)
-    print(L(f"Wallet    {_short(addr)}", f"钱包    {_short(addr)}"))
-    print(L(f"Balance   {format_amount(mo1)} available to trade", f"余额   {format_amount(mo1)} 可交易"))
+    print(f"Wallet    {_short(addr)}")
+    print(f"Balance   {format_amount(mo1)} available to trade")
     if mo0 > 0:
-        print(L(f"          {format_amount(mo0)} in the ledger layer (not yet tradeable)",
-                f"          {format_amount(mo0)} 在账本层（暂不可交易）"))
+        print(f"          {format_amount(mo0)} in the ledger layer (not yet tradeable)")
     _print_positions(aid)
 
 
 def cmd_orders():
     _, _, aid = ensure_account(auto=False)
     if not aid:
-        print(L("No account yet — run `register` or `order` first.", "还没有账户 — 先运行 `register` 或 `order`。"))
+        print("No account yet — run `register` or `order` first.")
         return []
     orders = _open_orders(aid)
     if not orders:
-        print(L("You have no open orders.", "你没有挂单。"))
+        print("You have no open orders.")
         return []
-    print(L(f"You have {len(orders)} open order(s):", f"你有 {len(orders)} 个挂单："))
+    print(f"You have {len(orders)} open order(s):")
     for o in orders:
-        verb = L("Buy", "买") if o.get("orderSide") == "B" else L("Sell", "卖")
+        verb = "Buy" if o.get("orderSide") == "B" else "Sell"
         cid = o.get("contractId")
         print(f"   #{o.get('id')}  {verb} {_sz_from_raw(o.get('size'), cid)} {_contract_name(cid)}"
               f" @ {_px_from_raw(o.get('price'), cid)}  ({o.get('status')})")
@@ -420,12 +377,12 @@ def cmd_orders():
 def cmd_positions():
     _, _, aid = ensure_account(auto=False)
     if not aid:
-        print(L("No account yet — run `register` first.", "还没有账户 — 先运行 `register`。"))
+        print("No account yet — run `register` first.")
         return
     _print_positions(aid)
     tradeable = get_all_balances(aid).get(f"MO={MD}", [])
     if tradeable:
-        print(L("Balances  ", "余额  ") + ", ".join(format_amount(r["raw"], r) for r in tradeable))
+        print("Balances  " + ", ".join(format_amount(r["raw"], r) for r in tradeable))
 
 
 def cmd_order(side="buy", price=None, size="1", contract=None, tif="Gtc",
@@ -439,11 +396,11 @@ def cmd_order(side="buy", price=None, size="1", contract=None, tif="Gtc",
     if contract is None:
         contract, _ = pick_contract()
     cname = _contract_name(contract)
-    verb = L("Buy", "买") if side == "buy" else L("Sell", "卖")
+    verb = "Buy" if side == "buy" else "Sell"
     is_market = price is None
     state = info({"type": "marketState", "asset": str(contract)})
     if not state.get("priceReady") or (get_contract(contract) or {}).get("status") != "Active":
-        print(L("Market unavailable.", "市场暂不可交易。"))
+        print("Market unavailable.")
         return
     if is_market:
         # Zero extra slippage beyond the mark, rounded inward to a valid tick.
@@ -454,7 +411,7 @@ def cmd_order(side="buy", price=None, size="1", contract=None, tif="Gtc",
             return
         order_obj = {"a": contract, "b": side == "buy", "s": str(_sz_to_raw(size, contract)),
                      "p": str(cap), "r": False, "t": {"market": {}}}
-        pricetxt = L("at market, bounded by mark", "市价，限价为标记价")
+        pricetxt = "at market, bounded by mark"
     else:
         order_obj = {"a": contract, "b": side == "buy",
                      "p": str(_px_to_raw(price, contract)), "s": str(_sz_to_raw(size, contract)),
@@ -467,16 +424,15 @@ def cmd_order(side="buy", price=None, size="1", contract=None, tif="Gtc",
     result = single_status(code, body)
     if not isinstance(result, dict) or not ("resting" in result or "filled" in result):
         reason = result or body.get("message") or body.get("requestId") or code
-        print(L(f"Order unconfirmed or rejected: {reason}", f"订单未确认或被拒绝：{reason}"))
+        print(f"Order unconfirmed or rejected: {reason}")
         return
     _update_session(last_order={"side": side, "price": price, "size": str(size),
                                 "contract": contract, "tif": tif})
     oid = result.get("resting", {}).get("oid")
     if oid:
-        print(L(f"Resting #{oid}: {verb} {size} {cname} {pricetxt}",
-                f"已挂单 #{oid}：{verb} {size} {cname} {pricetxt}"))
+        print(f"Resting #{oid}: {verb} {size} {cname} {pricetxt}")
     else:
-        print(L("Fill reported", "有成交回报"), result["filled"])
+        print("Fill reported", result["filled"])
     _snapshot(aid)
     return oid
 
@@ -484,11 +440,11 @@ def cmd_order(side="buy", price=None, size="1", contract=None, tif="Gtc",
 def cmd_close():
     _, _, aid = ensure_account(auto=False)
     if not aid:
-        print(L("No account yet.", "还没有账户。"))
+        print("No account yet.")
         return
     positions = _positions(aid)
     if not positions:
-        print(L("You have no open positions to close.", "你没有可平的持仓。"))
+        print("You have no open positions to close.")
         return
     pk = _pk_from(load_session())
     for p in positions:
@@ -498,7 +454,7 @@ def cmd_close():
         tick = _scales(cid)[2]
         bound = -(-mark // tick) * tick if is_long else mark // tick * tick
         if bound <= 0 or not isinstance(is_long, bool):
-            print(L("Cannot determine close price or side.", "无法确定平仓价格或方向。"))
+            print("Cannot determine close price or side.")
             continue
         close_price = str(bound)
         code, r = send_exchange(pk, {"type": "order", "grouping": "na",
@@ -507,35 +463,33 @@ def cmd_close():
                                            "t": {"limit": {"tif": "Ioc"}}}]}, sync=True)
         status = single_status(code, r)
         ok = isinstance(status, dict) and "filled" in status
-        print(L(f"{'✓ Sent close for' if ok else '✗ Could not close'} your {_contract_name(cid)} position",
-                f"{'✓ 已发送平仓' if ok else '✗ 无法平仓'}：{_contract_name(cid)}"))
+        print(f"{'✓ Sent close for' if ok else '✗ Could not close'} your {_contract_name(cid)} position")
     time.sleep(2)
     remaining = _positions(aid)
-    print(L(f"Positions now open: {len(remaining)}", f"当前剩余持仓：{len(remaining)}")
-          + (L("  (if the book is thin, a close may not fill — check again shortly)",
-               "  （盘口较薄时平仓可能未成交 —— 稍后再查看）") if remaining else ""))
+    print(f"Positions now open: {len(remaining)}"
+          + ("  (if the book is thin, a close may not fill — check again shortly)" if remaining else ""))
     _snapshot(aid)
 
 
 def cmd_cancel(oid=None, cancel_all=False):
     _, _, aid = ensure_account(auto=False)
     if not aid:
-        print(L("No account yet.", "还没有账户。"))
+        print("No account yet.")
         return
     pk = _pk_from(load_session())
     orders = _open_orders(aid)
     if not orders:
-        print(L("Nothing to cancel — you have no open orders.", "没有可撤的挂单。"))
+        print("Nothing to cancel — you have no open orders.")
         return
     if cancel_all:
         targets = orders
     elif oid is not None:
         targets = [o for o in orders if str(o.get("id")) == str(oid)]
     else:
-        print(L("Specify --oid or --all.", "请指定 --oid 或 --all。"))
+        print("Specify --oid or --all.")
         return
     if not targets:
-        print(L(f"No open order #{oid}.", f"没有编号为 #{oid} 的挂单。"))
+        print(f"No open order #{oid}.")
         return
     for o in targets:
         order_id = int(o["id"])
@@ -548,8 +502,7 @@ def cmd_cancel(oid=None, cancel_all=False):
             action = {"type": "cancel", "cancels": [{"a": o["contractId"], "o": order_id}]}
             code, r = send_exchange(pk, action, sync=True)
             ok = single_status(code, r) == "success"
-        print(L(f"{'✓ Cancelled' if ok else 'Cancellation unconfirmed for'} order #{o.get('id')}",
-                f"{'✓ 已撤销' if ok else '撤单未确认'}订单 #{o.get('id')}"))
+        print(f"{'✓ Cancelled' if ok else 'Cancellation unconfirmed for'} order #{o.get('id')}")
     _snapshot(aid)
 
 
@@ -564,7 +517,7 @@ def _fmt_ws(msg):
         return f"  • {msg[:220]}"
     ch, data = d.get("channel"), d.get("data")
     if ch == "subscriptionResponse":
-        return L("  ✓ subscription confirmed, waiting for updates…", "  ✓ 订阅成功,等待更新…")
+        return "  ✓ subscription confirmed, waiting for updates…"
     if ch == "error":
         return f"  ✗ {data}"
     if ch == "l2Book" and isinstance(data, dict):
@@ -575,7 +528,7 @@ def _fmt_ws(msg):
     if ch == "trades" and isinstance(data, list):
         out = []
         for t in data:
-            arrow = "🟢" + L("BUY", "买") if t.get("side") == "B" else "🔴" + L("SELL", "卖")
+            arrow = "🟢" + "BUY" if t.get("side") == "B" else "🔴" + "SELL"
             out.append(f"  {arrow} {_sz_from_raw(t.get('sz'), _WS_CID)} @ {_px_from_raw(t.get('px'), _WS_CID)}")
         return "\n".join(out) if out else "  • (no trades)"
     if ch == "candle" and isinstance(data, dict):
@@ -603,10 +556,8 @@ def _stream(sub, duration, on_msg):
             header=["User-Agent: Mozilla/5.0 (upside-upside-test)"],
             origin=BASE_URL)
     except Exception as e:
-        print(L(f"✗ Couldn't open the live feed: {type(e).__name__}: {str(e)[:120]}",
-                f"✗ 无法打开实时行情：{type(e).__name__}: {str(e)[:120]}"))
-        print(L("  Retry in a moment; the handshake must carry a User-Agent header.",
-                "  请稍后重试；握手必须带 User-Agent 头。"))
+        print(f"✗ Couldn't open the live feed: {type(e).__name__}: {str(e)[:120]}")
+        print("  Retry in a moment; the handshake must carry a User-Agent header.")
         return 0
     n = 0
     try:
@@ -632,23 +583,23 @@ def cmd_ws(channel, asset="1", interval="1m", duration=15):
     if channel == "candle":
         sub["interval"] = interval
     who = _contract_name(int(asset)) if str(asset).isdigit() else asset
-    print(L(f"Connecting to the live {channel} feed for {who}…", f"正在连接 {who} 的实时 {channel} 行情…"))
+    print(f"Connecting to the live {channel} feed for {who}…")
 
     def on_msg(msg):
         line = _fmt_ws(msg)
         print(line)
         return 0 if ("✓" in line or "•" in line and channel not in ("trades",)) else 1
-    print(L(f"Streaming for {duration}s (Ctrl-C to stop):", f"接收 {duration} 秒（Ctrl-C 停止）:"))
+    print(f"Streaming for {duration}s (Ctrl-C to stop):")
     n = _stream(sub, duration, on_msg)
-    print(L(f"Done — {n} update(s) in {duration}s", f"结束 — {duration} 秒内 {n} 条更新")
-          + (L("  (quiet market — try again during active trading)", "  （行情清淡 — 交易活跃时再试）") if n == 0 else ""))
+    print(f"Done — {n} update(s) in {duration}s"
+          + ("  (quiet market — try again during active trading)" if n == 0 else ""))
 
 
 def cmd_ticker(contract=None, duration=15):
     if contract is None:
         contract, _ = pick_contract()
     cname = _contract_name(contract)
-    print(L(f"Live price for {cname} ({duration}s):", f"{cname} 实时价（{duration}s）:"))
+    print(f"Live price for {cname} ({duration}s):")
 
     def on_msg(msg):
         try:
@@ -662,37 +613,29 @@ def cmd_ticker(contract=None, duration=15):
         mark = _px_from_raw(d.get("markPx"), contract)
         bb = _px_from_raw(bids[0]["px"], contract) if bids else "—"
         ba = _px_from_raw(asks[0]["px"], contract) if asks else "—"
-        print(L(f"  {cname}  mark {mark}  bid {bb} / ask {ba}",
-                f"  {cname}  标记 {mark}  买 {bb} / 卖 {ba}"))
+        print(f"  {cname}  mark {mark}  bid {bb} / ask {ba}")
         return 1
     _stream({"type": "l2Book", "asset": str(contract)}, duration, on_msg)
 
 
 def cmd_tour():
-    print(L("Guided tour — I'll narrate each step of a real trading session.\n",
-            "导览 — 我会为一次真实交易的每一步做讲解。\n"))
+    print("Guided tour — I'll narrate each step of a real trading session.\n")
     steps = [
-        (L("1) Your identity is a wallet. No email, no password — a keypair signs every request.",
-           "1) 你的身份就是一个钱包。没有邮箱密码 — 用密钥对给每个请求签名。")),
-        (L("2) Registering (invite on Mainnet only) creates your account. It starts empty — fund it to trade"
-           " (Devnet: ask the UpsideMAX team; Mainnet: deposit).",
-           "2) 注册即创建账户（仅主网需要邀请码）。新账户余额为 0 —— 注资后才能交易（Devnet 联系 UpsideMAX 团队；主网充值）。")),
-        (L("3) An order says: buy/sell how much, at what price. It rests until the market meets it.",
-           "3) 一笔订单表达:买/卖多少、什么价。它会挂着直到市场到价。")),
-        (L("4) A fill opens a position; its value moves with the mark price (your PnL).",
-           "4) 成交后开出持仓;其价值随标记价波动(就是你的盈亏)。")),
-        (L("5) You close by trading the opposite side. Cancel removes an unfilled order.",
-           "5) 反向交易即可平仓。撤单则移除未成交的委托。")),
+        ("1) Your identity is a wallet. No email, no password — a keypair signs every request."),
+        ("2) Registering (invite on Mainnet only) creates your account. It starts empty — fund it to trade"
+           " (Devnet: ask the UpsideMAX team; Mainnet: deposit)."),
+        ("3) An order says: buy/sell how much, at what price. It rests until the market meets it."),
+        ("4) A fill opens a position; its value moves with the mark price (your PnL)."),
+        ("5) You close by trading the opposite side. Cancel removes an unfilled order."),
     ]
     for s in steps:
         print(s)
-    print(L("\nNow running it for real:\n", "\n现在真跑一遍:\n"))
+    print("\nNow running it for real:\n")
     cmd_full()
 
 
 def cmd_full(contract=None, price=None, size=None):
-    print(L("Running the full experience: account → balance → place a resting order → cancel it.\n",
-            "运行完整体验:账户 → 余额 → 提交一笔只挂单委托 → 撤掉。\n"))
+    print("Running the full experience: account → balance → place a resting order → cancel it.\n")
     pk, _, aid = ensure_account()
     if _funding_status(aid) == 0:
         return
@@ -704,7 +647,7 @@ def cmd_full(contract=None, price=None, size=None):
         ps, _, tick, _ = _scales(contract)
         raw = (int(_mark(contract) or 0) * 80 // 100) // tick * tick
         if raw <= 0:
-            print(L("No usable price.", "暂无可用价格。"))
+            print("No usable price.")
             return
         price = str(Decimal(raw) / (10 ** ps))
     if size is None:
@@ -721,7 +664,7 @@ def cmd_full(contract=None, price=None, size=None):
 def cmd_export(path=None):
     sess = load_session()
     if not sess or not sess.get("account_id"):
-        print(L("No session to export — run `register` first.", "没有可导出的会话 — 先 `register`。"))
+        print("No session to export — run `register` first.")
         return
     dest = Path(path) if path else (_EXAMPLES.parent / ".env")
     dest.write_text(
@@ -729,10 +672,9 @@ def cmd_export(path=None):
         f"USER_ACCOUNT_ID={sess['account_id']}\n"
         f"UPSIDE_BASE_URL={sess.get('base_url', BASE_URL)}\n")
     dest.chmod(0o600)
-    print(L(f"✓ Wrote {dest}", f"✓ 已写入 {dest}"))
-    print(L("  The examples/ scripts now load this account via common.load_user_wallet().",
-            "  examples/ 脚本现在会通过 common.load_user_wallet() 使用这个账户。"))
-    print(L("  Try: python3 examples/03_check_balance.py", "  试试:python3 examples/03_check_balance.py"))
+    print(f"✓ Wrote {dest}")
+    print("  The examples/ scripts now load this account via common.load_user_wallet().")
+    print("  Try: python3 examples/03_check_balance.py")
 
 
 def cmd_reset():
@@ -740,49 +682,28 @@ def cmd_reset():
         # Never delete a key: on Mainnet it may hold real funds. Move it aside instead.
         backup = SESSION.with_name(f"{SESSION.stem}.{int(time.time())}.json")
         SESSION.rename(backup)
-        print(L(f"Done — the saved wallet was moved to {backup}. The next flow starts fresh.",
-                f"完成 — 已把保存的钱包移到 {backup}。下一个流程从头开始。"))
+        print(f"Done — the saved wallet was moved to {backup}. The next flow starts fresh.")
     else:
-        print(L("Nothing to reset — no saved wallet.", "无需重置 — 没有保存的钱包。"))
+        print("Nothing to reset — no saved wallet.")
 
 
 # ── next-step nudges ─────────────────────────────────────────
 
 _NUDGES = {
-    "register": ("fund the account, then place your first trade with `order` or run `full`.",
-                 "先为账户注资,再用 `order` 下第一笔单或 `full` 走完整流程。"),
-    "order": ("`orders` to review it, `close`/`cancel` to exit, or `positions` to see your account.",
-              "`orders` 查看,`close`/`cancel` 退出,或 `positions` 看账户。"),
-    "close": ("`order` to trade again, or `status` to confirm you're flat.",
-              "`order` 再交易,或 `status` 确认已平。"),
-    "cancel": ("`order` to trade again, or `ws trades` to watch the live market.",
-               "`order` 再交易,或 `ws trades` 看实时行情。"),
-    "status": ("`order` to place a trade, or `ticker` for a live price.",
-               "`order` 下单,或 `ticker` 看实时价。"),
-    "reset": ("`register` or `full` to start a fresh run.", "`register` 或 `full` 重新开始。"),
-    "full": ("`ws trades` for a live feed, `explain leverage` to learn more, or `order` to trade again.",
-             "`ws trades` 看实时行情,`explain leverage` 了解更多,或 `order` 再交易。"),
+    "register": "fund the account, then place your first trade with `order` or run `full`.",
+    "order": "`orders` to review it, `close`/`cancel` to exit, or `positions` to see your account.",
+    "close": "`order` to trade again, or `status` to confirm you're flat.",
+    "cancel": "`order` to trade again, or `ws trades` to watch the live market.",
+    "status": "`order` to place a trade, or `ticker` for a live price.",
+    "reset": "`register` or `full` to start a fresh run.",
+    "full": "`ws trades` for a live feed, `explain leverage` to learn more, or `order` to trade again.",
 }
 
 
 # ── dispatch ─────────────────────────────────────────────────
 
 def main():
-    global LANG
-    # `--lang` may appear anywhere (before OR after the subcommand). argparse only
-    # accepts a global option *before* the subcommand, so pull it out ourselves
-    # first — this makes `order --side sell --lang zh` work too.
     argv = sys.argv[1:]
-    cleaned = []
-    i = 0
-    while i < len(argv):
-        a = argv[i]
-        if a == "--lang" and i + 1 < len(argv):
-            LANG = argv[i + 1]; i += 2; continue
-        if a.startswith("--lang="):
-            LANG = a.split("=", 1)[1]; i += 1; continue
-        cleaned.append(a); i += 1
-    argv = cleaned
 
     # Menu-number selection: `play.py 1` -> the 1st menu flow, etc.
     if argv and argv[0].isdigit():
@@ -871,15 +792,14 @@ def main():
         cmd_export(args.path)
 
     if cmd in _NUDGES:
-        print("\n→ " + L("Next: " + _NUDGES[cmd][0], "下一步:" + _NUDGES[cmd][1]))
+        print("\n→ " + "Next: " + _NUDGES[cmd])
 
 
 if __name__ == "__main__":
     try:
         main()
     except KeyboardInterrupt:
-        print(L("\n(stopped)", "\n(已停止)"))
+        print("\n(stopped)")
     except requests.exceptions.RequestException as e:
-        print(L(f"\n✗ Couldn't reach {BASE_URL}. Check your connection and retry.",
-                f"\n✗ 无法连接 {BASE_URL}。请检查网络后重试。") + f"  ({type(e).__name__})")
+        print(f"\n✗ Couldn't reach {BASE_URL}. Check your connection and retry." + f"  ({type(e).__name__})")
         sys.exit(1)
