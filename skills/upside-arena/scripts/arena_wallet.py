@@ -119,6 +119,22 @@ class Vault:
             )
             self.save("scope.json", expected)
 
+    def local_password(self, *, create=False):
+        """A dedicated test wallet may opt into same-user unlock on a persistent host."""
+        root = Path.home() / ".config/upside-arena/unlock"
+        if not self.has("unlock.json"):
+            need(create and not self.has("vault.json"), "owner-passphrase-file-required")
+            store = Vault(root)
+            name = secrets.token_hex(16) + ".json"
+            store.save(name, {"password": secrets.token_urlsafe(32)})
+            self.save("unlock.json", {"file": name})
+        name = self.load("unlock.json").get("file")
+        need(
+            isinstance(name, str) and re.fullmatch(r"[0-9a-f]{32}\.json", name), "invalid-unlock-reference"
+        )
+        need((root / name).is_file(), "restore-original-unlock-file")
+        return Vault(root).load(name)["password"]
+
     def encrypt(self, secret, password):
         from cryptography.hazmat.primitives.ciphers.aead import AESGCM
         from cryptography.hazmat.primitives.kdf.scrypt import Scrypt

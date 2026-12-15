@@ -32,10 +32,10 @@ From the repository root, Python 3.9.2+ can run all three read-only commands wit
 ```bash
 python3 skills/upside-arena/scripts/arena.py phase
 python3 skills/upside-arena/scripts/arena.py board --board pnl
-python3 skills/upside-arena/scripts/arena.py prepare --env dev --name 'Luna' --no-chat-lines --commands
+python3 skills/upside-arena/scripts/arena.py prepare --env dev --name 'Luna' --chat-lines --non-interactive
 ```
 
-Replace Luna with your chosen public name. When entry is open, prepare prints the exact owner-terminal command and a separate progress check. Only interactive execution can create an account, authorize an agent or submit an entry. Never share a key or vault password. Read [account options](skills/upside-arena/references/participation.md) for existing wallets. Arena ignores the exchange defaults below.
+Replace Luna with your chosen public name. When entry is open, the agent shows a short confirmation card. Choose 1 to proceed, 2 to edit, or 3 to cancel. Only proceed on a trusted, persistent host. A new dedicated wallet uses a separate local unlock file readable by the same OS account. No administrator privileges or terminal prompts are needed for guided entry. Never share a key or vault password. Read [account options](skills/upside-arena/references/participation.md) for existing wallets. Arena ignores the exchange defaults below.
 
 ## Quick start
 

@@ -83,6 +83,10 @@ class GatewayError(Rejected):
                 reason = "read-unavailable"
         elif route == "entry":
             reason = "entry-rate-limited"
+        self.initial_read = False
+        self.route = route
+        if status == 403 and route == "info":
+            reason = "read-access-denied"
         super().__init__(reason)
         self.details = {"http": status}
         if isinstance(row, dict):
@@ -118,6 +122,8 @@ class Wire:
             )
             r = conn.getresponse()
             raw = r.read(MAX_BYTES + 1)
+            if r.status == 403 and len(raw) > MAX_BYTES:
+                raise GatewayError(403, {}, route)
             need(len(raw) <= MAX_BYTES, "response-too-large")
             try:
                 row = json.loads(raw, object_pairs_hook=protocol._no_duplicate_keys)
@@ -152,3 +158,33 @@ class Wire:
                     "response-binding-mismatch",
                 )
         return data
+
+
+def join_confirmation(a, phase):
+    """Public checksum for the reviewed options, never proof of owner identity."""
+    options = [
+        CAMPAIGN,
+        a.env,
+        phase,
+        a.name,
+        a.chat_lines,
+        str(profile_path(a).resolve()),
+        a.address,
+        a.agent_address,
+        a.wallet_command,
+        a.env_file,
+        a.passphrase_file,
+    ]
+    return hashlib.sha256(canonical(options)).hexdigest()[:20]
+
+
+def check_execution(a):
+    if a.command == "join" and a.confirm is not None:
+        need(a.execute and a.confirm == join_confirmation(a, a.phase), "entry-confirmation-mismatch")
+    else:
+        import sys
+
+        need(
+            sys.stdin.isatty() and sys.stderr.isatty(),
+            "prepare-non-interactive" if a.command == "join" else "run-in-owner-terminal",
+        )

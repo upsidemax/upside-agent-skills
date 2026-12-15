@@ -9,7 +9,18 @@ import shlex
 import subprocess
 import sys
 
-from arena_api import profile_path, CAMPAIGN, CHAIN, ENVIRONMENTS, GatewayError, Rejected, Wire, need
+from arena_api import (
+    check_execution,
+    join_confirmation,
+    profile_path,
+    CAMPAIGN,
+    CHAIN,
+    ENVIRONMENTS,
+    GatewayError,
+    Rejected,
+    Wire,
+    need,
+)
 import arena_protocol as protocol
 
 VIEWS = {
@@ -60,6 +71,13 @@ def parse(argv):
             p.add_argument(
                 "--commands", action="store_true", help="Show copyable owner commands when available"
             )
+            p.add_argument(
+                "--non-interactive",
+                action="store_true",
+                help="Prepare an agent-run entry for owner approval",
+            )
+        if command == "join":
+            p.add_argument("--confirm", help="Reviewed options checksum from prepare --non-interactive")
         if command == "result":
             p.add_argument("--point", choices=[7, 14, 21, 30], type=int, required=True)
             p.add_argument("--version")
@@ -71,11 +89,12 @@ def parse(argv):
         if write or command == "prepare":
             p.add_argument("--chat-lines", action=argparse.BooleanOptionalAction, required=True)
         if write:
-            p.add_argument(
-                "--execute", action="store_true", help="Require confirmation in the owner's terminal"
-            )
+            p.add_argument("--execute", action="store_true", help="Submit the approved action")
         if command in ("join", "prepare"):
             p.add_argument("--agent-address")
+            p.add_argument(
+                "--passphrase-file", help="Owner-only local file for an existing or imported wallet"
+            )
             signer = p.add_mutually_exclusive_group()
             signer.add_argument("--env-file")
             signer.add_argument("--wallet-command")
@@ -88,6 +107,15 @@ def parse(argv):
             "invalid-display-name",
         )
     if a.command in ("join", "prepare"):
+        for key in ("env_file", "passphrase_file"):
+            value = getattr(a, key)
+            if value:
+                setattr(a, key, str(Path(value).expanduser().absolute()))
+        if a.passphrase_file:
+            need(
+                not a.wallet_command and (a.non_interactive if a.command == "prepare" else a.confirm),
+                "passphrase-file-requires-non-interactive-vault",
+            )
         if a.agent_address:
             a.agent_address = protocol._address(a.agent_address)
         if a.env_file or a.wallet_command:
@@ -177,7 +205,7 @@ def public(a, wire, phase):
 
 
 def ensure_dependencies():
-    # Only an explicitly requested interactive write can bootstrap a private venv.
+    # Only an explicitly requested write can bootstrap a private venv.
     try:
         import eth_keys, eth_utils, Crypto
         from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -237,17 +265,41 @@ def prepare(a, wire, phase, ctx):
         need(key in receipt, "missing-entry-view")
         if receipt[key] is not None:
             return dict(ctx, entry="existing-record", data=receipt)
-    for option in ("address", "agent_address", "wallet_command", "env_file"):
+    for option in ("address", "agent_address", "wallet_command", "env_file", "passphrase_file"):
         value = getattr(a, option)
         if value:
-            if option in ("wallet_command", "env_file"):
-                value = str(Path(value).expanduser().absolute())
             extra += ["--" + option.replace("_", "-"), value]
+    if a.non_interactive:
+        if not a.wallet_command and not a.passphrase_file:
+            need(
+                not a.env_file
+                and (not (profile / "vault.json").exists() or (profile / "unlock.json").exists()),
+                "owner-passphrase-file-required",
+            )
+        extra += ["--confirm", join_confirmation(a, phase["stage"])]
+        action = "Claim test funds" if phase["stage"] == "test" else "Register"
+        wallet = a.address or (
+            "saved wallet" if (profile / "vault.json").exists() else "new dedicated wallet"
+        )
+        environment = "QA (internal)" if a.env == "qa" else "Dev"
+        lines = [
+            f"{environment} · {a.name} · CHAT LOG {'on' if a.chat_lines else 'off'}",
+            f"Wallet: {wallet}"
+            + (
+                " · unlocks under this OS account" if not a.wallet_command and not a.passphrase_file else ""
+            ),
+            "If needed: account setup, MD1 access and 15-minute agent trading permission.",
+            "No orders or transfers."
+            + (" Registration may restrict transfers." if phase["stage"] == "formal" else ""),
+            f"1. {action}   2. Edit   3. Cancel",
+        ]
+        ctx["prompt"] = "\n".join(lines)
+    else:
+        ctx["confirmation"] = a.env + "/" + a.name
     return dict(
         ctx,
         executeCommand=shlex.join(prefix + ["join"] + common + extra + ["--execute"]),
         observeCommand=observe,
-        confirmation=a.env + "/" + a.name,
     )
 
 
@@ -286,7 +338,11 @@ def run(a):
         from arena_join import participate
 
         return dict(ctx, data=participate(a, wire))
-    phase = wire.query("arenaPhase", campaignId=CAMPAIGN)
+    try:
+        phase = wire.query("arenaPhase", campaignId=CAMPAIGN)
+    except GatewayError as exc:
+        exc.initial_read = True
+        raise
     ctx.update(stage=phase.get("stage"), dataPhase=phase.get("dataPhase"), entry=gate(phase))
     if a.command == "prepare":
         return prepare(a, wire, phase, ctx)
@@ -295,12 +351,41 @@ def run(a):
         need(phase.get("view", {}).get("dataState") == "ready", "wait-for-current-view")
         if a.command == "join":
             need(ctx["entry"] in ("test-funds", "formal-registration"), ctx["entry"])
-        need(os.name == "posix" and sys.stdin.isatty() and sys.stderr.isatty(), "run-in-owner-terminal")
+        need(os.name == "posix", "posix-required")
+        check_execution(a)
         ensure_dependencies()
         from arena_join import participate
 
         return dict(ctx, data=participate(a, wire))
     return dict(ctx, data=public(a, wire, phase))
+
+
+def access_denied(a, exc):
+    """A 403 alone cannot identify the access policy or the result of a prior write."""
+    env = a.env.upper() if a.env == "qa" else "Dev"
+    details = {
+        "environment": a.env,
+        "host": ENVIRONMENTS[a.env],
+        "method": "POST",
+        "path": "/" + exc.route,
+        "http": 403,
+    }
+    request_id = exc.details.get("requestId")
+    if request_id is not None and re.fullmatch(r"[a-zA-Z0-9._:-]{1,128}", str(request_id)):
+        details["requestId"] = request_id
+    if a.command in ("phase", "prepare") or (a.command in ("join", "settings") and exc.initial_read):
+        note = "This check submitted no entry."
+    elif a.command in ("join", "settings", "observe") or exc.route == "exchange":
+        note = "Check the original receipt when access returns. Do not resubmit."
+    else:
+        note = "Try the same read after access is restored."
+    contact = "the internal QA team" if a.env == "qa" else "UpsideMAX support"
+    return {
+        "prompt": f"{env} access denied (HTTP 403). {note}\n"
+        "1. Check access again   2. Get help   3. Stop",
+        "next": f"Ask {contact} to verify access for this runtime. Retry only the phase check on request.",
+        "support": details,
+    }
 
 
 def main():
@@ -310,9 +395,10 @@ def main():
         result = run(a)
         if getattr(a, "commands", False) and "executeCommand" in result:
             print(f"Environment: {a.env} ({result['audience']}) / {CAMPAIGN} / {result['stage']}")
-            print("Owner terminal only. This submits one entry after confirmation.")
+            print(result.get("prompt", "Owner terminal only. This submits one entry after confirmation."))
             print(result["executeCommand"])
-            print("Confirmation:", result["confirmation"])
+            if "confirmation" in result:
+                print("Confirmation:", result["confirmation"])
             print("Read-only receipt check:")
             print(result["observeCommand"])
         else:
@@ -331,7 +417,20 @@ def main():
         error = {"ok": False, "reason": reason, "environment": a.env if a else None}
         if isinstance(exc, GatewayError):
             error["gateway"] = exc.details
-        if reason == "entry-rate-limited":
+        if isinstance(exc, GatewayError) and exc.details["http"] == 403:
+            error.update(access_denied(a, exc))
+            error["gateway"] = {k: v for k, v in error["support"].items() if k in ("http", "requestId")}
+        elif reason in ("prepare-non-interactive", "entry-confirmation-mismatch"):
+            error["next"] = (
+                "Run prepare --non-interactive with the same options. Get approval for the prompt before running executeCommand."
+            )
+        elif reason == "restore-original-unlock-file":
+            error["next"] = "Restore the original local unlock file from backup. Do not replace the wallet."
+        elif reason in ("owner-passphrase-file-required", "invalid-passphrase-file"):
+            error["next"] = (
+                "Use an owner-configured private --passphrase-file or the original interactive wallet. Never send a passphrase in chat."
+            )
+        elif reason == "entry-rate-limited":
             error["next"] = "Wait retryAfterMs, then rerun the original join command with the same profile."
         elif reason == "read-rate-limited":
             error["next"] = "Respect retryAfterMs. Retry the read or observe any pending entry."

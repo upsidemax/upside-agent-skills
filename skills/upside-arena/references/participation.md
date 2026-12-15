@@ -4,7 +4,19 @@ Run from the repo root with `ARENA="$PWD/skills/upside-arena/scripts/arena.py"`.
 
 ## Account options
 
-**New profile.** Run `python3 "$ARENA" prepare --env dev --name 'Luna' --chat-lines --commands`. Use `--no-chat-lines` for muted reactions. Copy the generated command intact. The launcher binds it to the observed stage and rechecks before submission. The owner types `dev/Luna` locally, then chooses a passphrase of at least 12 characters twice. The client generates separate main and agent wallets, verifies local decryption and saves encrypted keys and run records under `~/.local/share/upside-arena/dev/<name hash>/`. Keep a backup of the directory and store the passphrase separately. A local decrypt check does not verify a backup.
+**Guided entry (no administrator privileges or interactive terminal).** On a trusted, persistent macOS/Linux account run the following with the chosen environment, name and reactions.
+
+```bash
+python3 "$ARENA" prepare --non-interactive --env dev --name 'Luna' --chat-lines
+```
+
+Show only `prompt`. After the owner approves this exact card, run `executeCommand` unchanged and use `observeCommand` for readback. The generated `--confirm` value checks that options match the preview. It cannot verify consent. Never pass a password on the command line. Use `--no-chat-lines` when the owner selects Off.
+
+A new dedicated profile stores an encrypted wallet under `~/.local/share/upside-arena/<env>/<name hash>/` and a random unlock file under `~/.config/upside-arena/unlock/`. The profile’s `unlock.json` identifies that file. Both directories are private (0700) and files are owner-only (0600). Processes under the same OS account can unlock the wallet. Keep separate private backups of both locations and reuse the same profile. Never use an ephemeral sandbox for a new wallet.
+
+For an existing password-protected profile or a local key import, add `--passphrase-file "$LOCAL_PASSWORD_FILE"` to the non-interactive prepare command. The owner supplies a separate, single-line file (0600, at least 12 characters) locally. Ask only for its path. Do not open it in chat. An external adapter needs no passphrase file. Existing manually protected profiles never switch to automatic unlock. Settings changes remain interactive.
+
+**Manual entry.** Run `python3 "$ARENA" prepare --env dev --name 'Luna' --chat-lines --commands`. Use `--no-chat-lines` for muted reactions. Copy the generated command intact. The launcher binds it to the observed stage and rechecks before submission. The owner types `dev/Luna` locally, then chooses a passphrase of at least 12 characters twice. The client generates separate main and agent wallets, verifies local decryption and saves encrypted keys and run records under `~/.local/share/upside-arena/dev/<name hash>/`. Keep a backup of the directory and store the passphrase separately. A local decrypt check does not verify a backup.
 
 **Existing signer.** Obtain only the confirmed public main address and the path to the owner's dedicated local file. First check `identity` and `receipt`. A registered main has kind USER, isAgent false and a positive accountId. A fresh owned address can be registered during join. An existing claim or registration is read-only.
 
@@ -50,7 +62,7 @@ The first command is an offline preview. Only the owner runs the second after ap
 
 ## Recovery
 
-- Public reads and previews use Python 3.9.2+ and the standard library. Interactive writes need macOS/Linux, a real terminal and the [signing packages](../scripts/requirements.txt). Missing packages trigger a dedicated local virtual environment on the first authorized execution. For an offline preview use `python3 "$ARENA" plan --env dev`.
+- Public reads and previews use Python 3.9.2+ and the standard library. Writes need macOS/Linux and the [signing packages](../scripts/requirements.txt). Missing packages trigger a dedicated local virtual environment on the first authorized execution. For an offline preview use `python3 "$ARENA" plan --env dev`.
 - Only `entry-rate-limited` permits repeating an entry. This requires HTTP 429 with `ACTIVITY_RATE_LIMIT` and a valid retryAfterMs. Wait at least that many milliseconds, then have the owner rerun the original join command unchanged. The client checks the receipt and current eligibility again, keeps the original business ID and action, and signs with a fresh nonce. If a receipt exists it only observes.
 - For `read-rate-limited`, wait the indicated retryAfterMs before repeating a read. If no delay was provided, stop and report the request ID. Never replay a write because a follow-up read was limited.
 - On timeout, interruption or an uncertain entry, use `python3 "$ARENA" observe --env dev --phase formal --name 'Luna'` with the original environment, name, phase and optional `--state-dir`. Without local state use receipt with the original public address and compare the exact ID. Never regenerate IDs or delete send markers to retry.

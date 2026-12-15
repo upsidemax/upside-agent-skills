@@ -9,9 +9,9 @@ import signal
 import sys
 import time
 
-from arena_api import CAMPAIGN, GatewayError, Rejected, canonical, need, now, profile_path
+from arena_api import check_execution, CAMPAIGN, GatewayError, Rejected, canonical, need, now, profile_path
 import arena_protocol as protocol
-from arena_wallet import Signer, Vault, envelope, local_env
+from arena_wallet import Signer, Vault, envelope, local_env, private_read
 
 
 def entry_pending(vault, phase):
@@ -35,7 +35,10 @@ class Run:
 
     def write(self, label, signer, action):
         name = "sent-" + label + ".json"
-        entry = label == "entry-" + self.i["phase"] and action["type"] in ("arenaRegister", "arenaTestFunds")
+        entry = label == "entry-" + self.i["phase"] and action["type"] in (
+            "arenaRegister",
+            "arenaTestFunds",
+        )
         marker = {"actionSHA256": hashlib.sha256(canonical(action)).hexdigest()}
         retry = self.v.has(name)
         if retry:
@@ -456,7 +459,8 @@ def participate(a, wire):
     need(__debug__, "optimized-python-not-supported")
     a.observe = a.command == "observe"
     if not a.observe:
-        need(sys.stdin.isatty() and sys.stderr.isatty(), "run-in-owner-terminal")
+        need(a.execute, "execution-required")
+        check_execution(a)
         if a.command == "join":
             need(Run(None, wire, {}).phase() == a.phase, "phase-changed-stop")
     old_mask = os.umask(0o077)
@@ -491,10 +495,11 @@ def local_operation(a, wire):
             return Run(vault, wire, intent).observe()
         if a.command == "settings":
             return settings(a, vault, wire)
-        confirm(
-            a,
-            "USER setup, MD1, agent trading permission (15 min if needed), one entry. No orders or transfers.",
-        )
+        if a.confirm is None:
+            confirm(
+                a,
+                "USER setup, MD1, agent trading permission (15 min if needed), one entry. No orders or transfers.",
+            )
         stage = Run(vault, wire, {}).phase()
         need(stage == a.phase, "phase-changed-stop")
         intent_name = "intent-" + stage + ".json"
@@ -582,7 +587,7 @@ def settings(a, vault, wire):
         "entry-unverified",
     )
     confirm(a, "Change automatic reactions only.")
-    owner = Signer(vault.decrypt(getpass.getpass("Local vault passphrase: "))["owner"])
+    owner = Signer(vault.decrypt(vault_password(a, vault))["owner"])
     need(owner.address == intent["owner"], "signer-address-mismatch")
     ident = "arena-" + secrets.token_hex(16)
     action = dict(
@@ -601,6 +606,26 @@ def settings(a, vault, wire):
         "settings-unconfirmed",
     )
     return dict(settingsId=ident, state="applied", chatLines=a.chat_lines)
+
+
+def vault_password(a, vault, *, create=False):
+    if getattr(a, "passphrase_file", None):
+        try:
+            password = private_read(a.passphrase_file, 4096).decode().rstrip("\r\n")
+        except (OSError, UnicodeError):
+            raise Rejected("invalid-passphrase-file") from None
+        need(
+            len(password) >= 12 and "\n" not in password and "\r" not in password, "invalid-passphrase-file"
+        )
+        return password
+    if vault.has("unlock.json") or getattr(a, "confirm", None) is not None:
+        need(not getattr(a, "env_file", None), "owner-passphrase-file-required")
+        return vault.local_password(create=create)
+    if not create:
+        return getpass.getpass("Local vault passphrase: ")
+    password = getpass.getpass("New local vault passphrase (12+ characters): ")
+    need(password == getpass.getpass("Repeat passphrase: "), "passphrase-mismatch")
+    return password
 
 
 def load_signers(a, vault):
@@ -622,7 +647,7 @@ def load_signers(a, vault):
         agent = Signer(address=a.agent_address, command=a.wallet_command, env=a.env)
     else:
         if vault.has("vault.json"):
-            material = vault.decrypt(getpass.getpass("Local vault passphrase: "))
+            material = vault.decrypt(vault_password(a, vault))
             if a.env_file:
                 supplied = local_env(a.env_file)
                 need(
@@ -652,8 +677,7 @@ def load_signers(a, vault):
             if a.agent_address:
                 need(Signer(material["agent"]).address == a.agent_address, "agent-address-mismatch")
             need(material["owner"].lower() != material["agent"].lower(), "agent-must-differ")
-            password = getpass.getpass("New local vault passphrase (12+ characters): ")
-            need(password == getpass.getpass("Repeat passphrase: "), "passphrase-mismatch")
+            password = vault_password(a, vault, create=True)
             vault.encrypt(material, password)
             need(vault.decrypt(password) == material, "vault-recovery-check-failed")
         owner = Signer(material["owner"])
