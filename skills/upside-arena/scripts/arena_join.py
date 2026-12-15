@@ -362,14 +362,16 @@ class Run:
                 "agent-unbound-review-required",
             )
             protocol.assert_fresh_agent(self.w.query, agent.address)
-            slots = self.w.query("userAgents", accountId=str(ident))
-            need(
-                protocol._uint(slots.get("accountId")) == ident and isinstance(slots.get("agents"), list),
-                "agent-list-unverified",
-            )
-            for slot in slots["agents"]:
-                if slot.get("name") == "arena-client":
-                    need(protocol._address(slot.get("address")) == agent.address, "arena-agent-name-in-use")
+            # A newly imported profile may lack local send markers even
+            # though the gateway still retains an expired delegation.
+            for slot in slots(self.w.query, ident):
+                if slot["agentAddress"] == agent.address:
+                    raise Rejected(
+                        "agent-expired-review-required"
+                        if slot["expired"]
+                        else "agent-unbound-review-required"
+                    )
+                need(slot["name"] != "arena-client", "arena-agent-name-in-use")
             expiry = now() + self.agent_minutes * 60_000
             self.write(
                 "agent-" + self.i["phase"],

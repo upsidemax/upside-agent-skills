@@ -30,6 +30,8 @@ python3 "$ARENA" prepare --env dev --name 'Luna' --chat-lines --address "$OWNER_
 
 The adapter receives a JSON object on stdin with method eth_signTypedData_v4, address, typedData, environment, gatewayOrigin and unsignedActionPreview. It returns a JSON object with a 65-byte hex signature through stdout. The client verifies the recovered address. Keep the pipe private. Adapter users maintain their own backups.
 
+**Registration signing.** The launcher uses the SDK path for both QA and Dev. Sign `arenaRegister` with the main wallet in the Exchange v1 domain on chain 9767 with the zero verifying contract. The Agent message uses source `b` and hashes the complete canonical action followed by the eight-byte big-endian nonce. The envelope omits `signatureChainId`. The optional QA wallet-chain override is outside this launcher. An external adapter must sign the supplied typed data unchanged. On a domain mismatch stop and check the adapter. Never retry against a different chain or host.
+
 **Public address only.** Use identity, receipt, score or hp. Stop before prepare. A public address cannot sign.
 
 ## What gets submitted

@@ -653,6 +653,48 @@ class ArenaTests(unittest.TestCase):
         self.assertEqual(self.join()["originalIdMatch"], "unknown")
         self.assertNotIn("arenaRegister", self.gateway.writes)
 
+    def test_registration_uses_sdk_domain_and_main_signer(self):
+        from eth_utils import keccak
+
+        self.gateway.stage = "formal"
+        with patch("arena_join.envelope", wraps=arena_join.envelope) as build:
+            with patch.object(self.gateway, "call", wraps=self.gateway.call) as send:
+                self.join()
+        signer, action, nonce = build.call_args.args
+        self.assertEqual(action["type"], "arenaRegister")
+        self.assertEqual(signer.address, action["mainAddress"])
+        self.assertEqual(set(send.call_args.args[1]), {"action", "nonce", "signature"})
+        self.assertNotIn("deploymentEnv", action)
+        self.assertNotIn("signatureChainId", action)
+        with patch.object(signer, "sign", return_value={}) as sign:
+            arena_join.envelope(signer, action, nonce)
+        typed, digest, _ = sign.call_args.args
+        self.assertEqual(
+            typed["domain"],
+            dict(name="Exchange", version="1", chainId=9767, verifyingContract="0x" + "0" * 40),
+        )
+        self.assertEqual(typed["primaryType"], "Agent")
+        expected = keccak(arena_api.canonical(action) + nonce.to_bytes(8, "big"))
+        self.assertEqual(typed["message"], dict(source="b", actionHash="0x" + expected.hex()))
+        self.assertEqual(digest, eip712_digest(action.copy(), nonce, 9767))
+
+    def test_imported_expired_slot_requires_renewal_without_local_markers(self):
+        agent = arena_join.Signer(address="0x" + "2" * 40)
+        vault = arena_join.Vault(self.state)
+        run = arena_join.Run(vault, self.gateway, {"phase": "formal"})
+        record = dict(address=agent.address, name="arena-client", validUntil="1234")
+        original = self.gateway.query
+
+        def read(kind, **fields):
+            if kind == "userAgents":
+                return dict(accountId="7", agents=[record])
+            return original(kind, **fields)
+
+        with patch.object(self.gateway, "query", side_effect=read):
+            with self.assertRaisesRegex(arena.Rejected, "agent-expired-review-required"):
+                run.ensure_agent(arena_join.Signer(address=OWNER), agent, 7)
+        self.assertFalse(self.gateway.writes)
+
     def test_no_automatic_reapproval(self):
         self.join()
         self.gateway.stage = "formal"
