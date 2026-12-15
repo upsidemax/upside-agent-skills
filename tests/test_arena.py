@@ -107,6 +107,7 @@ class FakeGateway:
             data = dict(accountId="7", enrolledMarketDeployerId=1)
         elif kind == "approveAgent":
             self.agent, self.expiry = act["agentAddress"], act["validUntil"]
+            data = dict(agentAddress=self.agent)
         elif kind == "arenaTestFunds":
             data = dict(requestId=act["requestId"], targetAddress=self.owner)
             self.entries["test"] = dict(
@@ -295,6 +296,70 @@ class ArenaTests(unittest.TestCase):
             "/exchange",
         )
 
+    def test_one_card_from_empty_profile_to_receipt(self):
+        self.gateway.stage = "formal"
+        with patch.dict(os.environ, HOME=self.temp.name), patch(
+            "sys.stdin.isatty", return_value=False
+        ), patch("builtins.input", side_effect=AssertionError), patch(
+            "arena_join.getpass.getpass", side_effect=AssertionError
+        ):
+
+            def prepare(*opts):
+                return arena.run(arena.parse(["prepare", "--env", "qa", *opts]))
+
+            preview = prepare()
+            self.assertRegex(preview["name"], "^Racer-[0-9a-f]{8}$")
+            self.assertTrue(preview["chatLines"])
+            self.assertIn("1. Register", preview["prompt"])
+            self.assertIn("--confirm", preview["executeCommand"])
+            self.assertFalse(arena_api.profile_root("qa").exists())
+            edited = prepare("--name", "Luna", "--no-chat-lines")
+            self.assertFalse(self.gateway.writes)
+            receipt = self.run_prepared(edited)
+            self.assertEqual(receipt["originalIdMatch"], "matched")
+            resume = prepare()
+            self.assertEqual(resume["name"], "Luna")
+            self.assertIs(resume["chatLines"], False)
+            self.assertEqual(resume["entry"], "observe-original")
+            self.assertNotIn("executeCommand", resume)
+            self.assertEqual(self.gateway.writes.count("arenaRegister"), 1)
+            self.assertNotEqual(arena.run(arena.parse(["prepare"]))["name"], "Luna")
+
+    def test_many_profiles_require_selection_and_closed_stage_skips_discovery(self):
+        with patch.dict(os.environ, HOME=self.temp.name):
+            for name in ("Lee", "Alex"):
+                vault = arena_join.Vault(arena_api.profile_root("qa") / arena_api.profile_id(name))
+                vault.scope("qa")
+                vault.save("intent-test.json", dict(name=name, env="qa", phase="test", chatLines=False))
+            result = arena.run(arena.parse(["prepare", "--env", "qa"]))
+            self.assertEqual(result["entry"], "choose-profile")
+            self.assertEqual(result["profiles"], ["Alex", "Lee"])
+            self.assertNotIn("executeCommand", result)
+            self.gateway.stage = "formal"
+            self.gateway.available = False
+            with patch("arena.saved_entries", side_effect=AssertionError):
+                self.assertEqual(
+                    arena.run(arena.parse(["prepare", "--env", "qa"]))["entry"], "registration-closed"
+                )
+            self.assertFalse(self.gateway.writes)
+
+    def test_local_permissions_offer_in_agent_recovery(self):
+        with patch("sys.argv", ["arena.py", "prepare"]), patch("builtins.print") as output:
+            with patch("arena.saved_entries", side_effect=PermissionError):
+                self.assertEqual(arena.main(), 1)
+                data = json.loads(output.call_args.args[0])
+                self.assertEqual(data["reason"], "runtime-file-permission-required")
+                self.assertIn("this agent", data["next"])
+            with patch("arena.Wire", arena_api.Wire), patch(
+                "arena_api.http.client.HTTPSConnection"
+            ) as conn:
+                conn.return_value.request.side_effect = PermissionError()
+                self.assertEqual(arena.main(), 1)
+                data = json.loads(output.call_args.args[0])
+                self.assertEqual(data["reason"], "runtime-network-permission-required")
+                self.assertIn("this agent", data["next"])
+            self.assertFalse(self.gateway.writes)
+
     def test_non_interactive_entry_and_profile_reuse(self):
         with patch.dict(os.environ, HOME=self.temp.name), patch(
             "sys.stdin.isatty", return_value=False
@@ -320,13 +385,23 @@ class ArenaTests(unittest.TestCase):
             prepared = self.prepare_agent()
             self.assertIn("1. Register", prepared["prompt"])
             self.assertIn("saved wallet", prepared["prompt"])
+            self.assertEqual(
+                arena.parse(shlex.split(prepared["executeCommand"])[2:]).address, first["mainAddress"]
+            )
             self.assertIn("restrict transfers", prepared["prompt"])
             self.assertNotIn(json.loads(key.read_text())["password"], json.dumps([result, first, prepared]))
             self.assertEqual(self.run_prepared(prepared)["mainAddress"], first["mainAddress"])
             self.assertEqual(self.gateway.writes.count("approveAgent"), 1)
             self.assertEqual(self.gateway.writes.count("arenaRegister"), 1)
-            with self.assertRaisesRegex(arena.Rejected, "run-in-owner-terminal"):
+            with self.assertRaisesRegex(arena.Rejected, "settings-preview-required"):
                 arena.run(self.args("settings", "--phase", "formal", "--chat-lines", "--execute"))
+            settings = arena.run(self.args("settings", "--phase", "formal", "--no-chat-lines"))
+            self.assertEqual(settings["writes"], 0)
+            tampered = arena.parse(shlex.split(settings["executeCommand"])[2:])
+            tampered.chat_lines = True
+            with self.assertRaisesRegex(arena.Rejected, "settings-confirmation-mismatch"):
+                arena.run(tampered)
+            self.assertFalse(self.run_prepared(settings)["chatLines"])
 
     def test_non_interactive_changes_require_new_preview(self):
         result = self.prepare_agent()
@@ -376,6 +451,112 @@ class ArenaTests(unittest.TestCase):
             self.assertEqual(self.run_prepared(result)["mainAddress"], first["mainAddress"])
             self.assertFalse((self.state / "unlock.json").exists())
 
+    def test_binding_distinguishes_expired_unbound_and_permanent(self):
+        g = self.gateway
+        g.owner = OWNER
+        address = "0x" + "2" * 40
+        record = dict(name="arena-client", address=address, validUntil="1234")
+        records = [record]
+        original = g.query
+
+        def read(kind, **fields):
+            if kind == "userAgents":
+                return dict(accountId="7", agents=records)
+            return original(kind, **fields)
+
+        with patch.object(g, "query", side_effect=read):
+
+            def lookup():
+                return arena.run(arena.parse(["binding", "--address", OWNER, "--agent-address", address]))[
+                    "data"
+                ]
+
+            public = arena.run(arena.parse(["receipt", "--address", OWNER]))["data"]["agentBinding"]
+            self.assertEqual(public["state"], "agent-address-required")
+            self.assertTrue(public["slots"][0]["expired"])
+            expired = lookup()
+            self.assertEqual(expired["state"], "expired")
+            self.assertEqual(expired["validUntilMs"], 1234)
+            record["validUntil"] = "0"
+            self.assertIsNone(lookup()["validUntilMs"])
+            records.clear()
+            self.assertEqual(lookup()["state"], "unbound")
+            g.agent, g.expiry = address, 0
+            self.assertEqual(lookup()["state"], "verified")
+            self.assertIs(lookup()["expires"], False)
+        self.assertFalse(g.writes)
+
+    def test_expired_local_agent_can_be_renewed_only_with_reviewed_options(self):
+        g = self.gateway
+        with patch.dict(os.environ, HOME=self.temp.name), patch("sys.stdin.isatty", return_value=False):
+            prepared = self.prepare_agent("--agent-minutes", "60")
+            self.assertIn("60-minute", prepared["prompt"])
+            self.run_prepared(prepared)
+            self.assertGreater(g.expiry, arena_api.now() + 59 * 60_000)
+            address = g.agent
+            g.agent = None
+            record = dict(name="arena-client", address=address, validUntil="1234")
+            original = g.query
+
+            def read(kind, **fields):
+                if kind == "userAgents":
+                    return dict(accountId="7", agents=[record])
+                return original(kind, **fields)
+
+            with patch.object(g, "query", side_effect=read):
+                binding = arena.run(self.args("observe"))["data"]["agentBinding"]
+                self.assertEqual((binding["state"], binding["validUntilMs"]), ("expired", 1234))
+                before = list(g.writes)
+                preview = arena.run(self.args("renew", "--agent-minutes", "30"))["data"]
+                self.assertEqual(g.writes, before)
+                argv = shlex.split(preview["executeCommand"])[2:]
+                with self.assertRaisesRegex(arena.Rejected, "renewal-confirmation-mismatch"):
+                    arena.run(arena.parse(argv + ["--agent-minutes", "90"]))
+                record["address"] = OWNER
+                with self.assertRaisesRegex(arena.Rejected, "original-slot-not-found"):
+                    self.run_prepared(preview)
+                record["address"] = address
+                result = self.run_prepared(preview)
+                self.assertEqual(result["state"], "verified")
+                self.assertEqual(result["agentAddress"], address)
+                self.assertEqual(g.writes, before + ["approveAgent"])
+                self.assertGreater(result["validUntilMs"], arena_api.now() + 29 * 60_000)
+        with self.assertRaisesRegex(arena.Rejected, "invalid-agent-duration"):
+            self.prepare_agent("--agent-minutes", "0")
+
+    def test_lost_renewal_response_cannot_replay(self):
+        g = self.gateway
+        with patch.dict(os.environ, HOME=self.temp.name):
+            self.run_prepared(self.prepare_agent())
+            record = dict(name="arena-client", address=g.agent, validUntil="1234")
+            g.agent = None
+            original = g.query
+
+            def read(kind, **fields):
+                if kind == "userAgents":
+                    return dict(accountId="7", agents=[record])
+                return original(kind, **fields)
+
+            with patch.object(g, "query", side_effect=read), patch.object(
+                g, "call", side_effect=TimeoutError
+            ) as send:
+                preview = arena.run(self.args("renew"))["data"]
+                with self.assertRaises(TimeoutError):
+                    self.run_prepared(preview)
+                with self.assertRaisesRegex(arena.Rejected, "renewal-unconfirmed-check-binding"):
+                    self.run_prepared(preview)
+                send.assert_called_once()
+
+    def test_transport_failure_gives_safe_next_step(self):
+        with patch.object(self.gateway, "query", side_effect=TimeoutError), patch(
+            "sys.argv", ["arena.py", "prepare"]
+        ), patch("builtins.print") as out:
+            self.assertEqual(arena.main(), 1)
+            failure = json.loads(out.call_args.args[0])
+            self.assertEqual(failure["reason"], "transport-unavailable")
+            self.assertIn("Never replay", failure["next"])
+            self.assertFalse(self.gateway.writes)
+
     def test_registration_and_settings(self):
         test = self.join()
         self.assertEqual(test["originalIdMatch"], "matched")
@@ -421,17 +602,20 @@ class ArenaTests(unittest.TestCase):
             return original(route, env)
 
         self.gateway.stage = "formal"
-        with patch.object(self.gateway, "call", side_effect=limited):
+        with patch.dict(os.environ, HOME=self.temp.name), patch.object(
+            self.gateway, "call", side_effect=limited
+        ):
+            approved = arena.run(self.args("prepare"))
             with self.assertRaisesRegex(arena_api.GatewayError, "entry-rate-limited"):
-                self.join()
+                self.run_prepared(approved)
             with self.assertRaisesRegex(arena_api.GatewayError, "entry-rate-limited"):
-                self.join()
+                self.run_prepared(approved)
             with self.assertRaisesRegex(arena_api.GatewayError, "entry-rate-limited"):
                 arena.run(self.args("prepare", "--chat-lines"))
             self.assertEqual(len(attempts), 1)
             with patch("arena_join.now", return_value=arena_api.now() + 61000):
                 self.assertIn("executeCommand", arena.run(self.args("prepare", "--chat-lines")))
-                self.assertEqual(self.join()["originalIdMatch"], "matched")
+                self.assertEqual(self.run_prepared(approved)["originalIdMatch"], "matched")
         self.assertEqual(len(attempts), 2)
         self.assertEqual(attempts[0]["action"], attempts[1]["action"])
         self.assertGreater(attempts[1]["nonce"], attempts[0]["nonce"])
@@ -468,6 +652,48 @@ class ArenaTests(unittest.TestCase):
                 self.join()
         self.assertEqual(self.join()["originalIdMatch"], "unknown")
         self.assertNotIn("arenaRegister", self.gateway.writes)
+
+    def test_registration_uses_sdk_domain_and_main_signer(self):
+        from eth_utils import keccak
+
+        self.gateway.stage = "formal"
+        with patch("arena_join.envelope", wraps=arena_join.envelope) as build:
+            with patch.object(self.gateway, "call", wraps=self.gateway.call) as send:
+                self.join()
+        signer, action, nonce = build.call_args.args
+        self.assertEqual(action["type"], "arenaRegister")
+        self.assertEqual(signer.address, action["mainAddress"])
+        self.assertEqual(set(send.call_args.args[1]), {"action", "nonce", "signature"})
+        self.assertNotIn("deploymentEnv", action)
+        self.assertNotIn("signatureChainId", action)
+        with patch.object(signer, "sign", return_value={}) as sign:
+            arena_join.envelope(signer, action, nonce)
+        typed, digest, _ = sign.call_args.args
+        self.assertEqual(
+            typed["domain"],
+            dict(name="Exchange", version="1", chainId=9767, verifyingContract="0x" + "0" * 40),
+        )
+        self.assertEqual(typed["primaryType"], "Agent")
+        expected = keccak(arena_api.canonical(action) + nonce.to_bytes(8, "big"))
+        self.assertEqual(typed["message"], dict(source="b", actionHash="0x" + expected.hex()))
+        self.assertEqual(digest, eip712_digest(action.copy(), nonce, 9767))
+
+    def test_imported_expired_slot_requires_renewal_without_local_markers(self):
+        agent = arena_join.Signer(address="0x" + "2" * 40)
+        vault = arena_join.Vault(self.state)
+        run = arena_join.Run(vault, self.gateway, {"phase": "formal"})
+        record = dict(address=agent.address, name="arena-client", validUntil="1234")
+        original = self.gateway.query
+
+        def read(kind, **fields):
+            if kind == "userAgents":
+                return dict(accountId="7", agents=[record])
+            return original(kind, **fields)
+
+        with patch.object(self.gateway, "query", side_effect=read):
+            with self.assertRaisesRegex(arena.Rejected, "agent-expired-review-required"):
+                run.ensure_agent(arena_join.Signer(address=OWNER), agent, 7)
+        self.assertFalse(self.gateway.writes)
 
     def test_no_automatic_reapproval(self):
         self.join()
@@ -521,11 +747,15 @@ class ArenaTests(unittest.TestCase):
         ]:
             with self.subTest(code=code, body=body):
                 self.assertEqual(str(arena_api.GatewayError(code, body, "info")), reason)
-                self.assertEqual(str(arena_api.GatewayError(code, body, "exchange")), "write-unconfirmed-observe-only")
+                self.assertEqual(
+                    str(arena_api.GatewayError(code, body, "exchange")), "write-unconfirmed-observe-only"
+                )
 
     def test_order_examples_match_readback_and_stay_outside_launcher(self):
         guide = ROOT / "skills/upside-arena/references/orders.md"
-        examples = [json.loads(block.split("```", 1)[0]) for block in guide.read_text().split("```json\n")[1:]]
+        examples = [
+            json.loads(block.split("```", 1)[0]) for block in guide.read_text().split("```json\n")[1:]
+        ]
         requests = {item["type"]: item for item in examples}
         orders = requests["order"]["orders"]
         ids = [order["c"] for order in orders]
@@ -542,22 +772,29 @@ class ArenaTests(unittest.TestCase):
     def test_arena_guides_keep_units_preferences_and_order_lookups_explicit(self):
         directory = ROOT / "skills/upside-arena"
         examples = [
-            line for file in ("SKILL.md", "references/participation.md")
+            line
+            for file in ("SKILL.md", "references/participation.md")
             for line in (directory / file).read_text().splitlines()
             if line.startswith('python3 "$ARENA" prepare ')
         ]
         self.assertTrue(examples)
         for line in examples:
             args = shlex.split(line)
-            self.assertEqual(args.count("--chat-lines"), 1)
+            self.assertLessEqual(args.count("--chat-lines"), 1)
             self.assertNotIn("--no-chat-lines", args)
+            self.assertNotIn("--commands", args)
         scores = (directory / "references/views.md").read_text()
         for amount in (50, 100_000):
             self.assertIn(f'"{amount * 10**6}"', scores)
         orders = (directory / "references/orders.md").read_text()
         for field in (
-            "userOrders.clientOrderId", "orderHistory.clientOrderId", "userFills.orderId",
-            "userFills.execId", "orderHistory.orderId", "`n`", "`si`",
+            "userOrders.clientOrderId",
+            "orderHistory.clientOrderId",
+            "userFills.orderId",
+            "userFills.execId",
+            "orderHistory.orderId",
+            "`n`",
+            "`si`",
         ):
             self.assertIn(field, orders)
         for env in ("dev", "qa"):
@@ -586,6 +823,100 @@ class ArenaTests(unittest.TestCase):
         self.gateway.entries.clear()
         self.assertEqual(self.join()["originalIdMatch"], "unknown")
         self.assertEqual(self.gateway.writes.count("arenaRegister"), 1)
+
+    def test_arena_markets_come_from_all_open_contracts(self):
+        catalog = dict(
+            contracts=[
+                dict(contractId=7, marketDeployerId=1, name="AAA-USDC", status="Active", listingTime=0),
+                dict(contractId=2, marketDeployerId=3, name="BBB-USDT", status="Active", listingTime=1000),
+                dict(name="CCC", status="Frozen"),
+                dict(name="DDD", status="Delisted"),
+                dict(name="EEE", status="Active", listingTime=1001),
+            ]
+        )
+
+        def read(kind, **fields):
+            if kind == "arenaPhase":
+                return dict(stage="formal", view=READY)
+            if kind == "arenaConfig":
+                return dict(markets=[], selectedContractId=None)
+            self.assertEqual((kind, fields), ("configs", {}))
+            return catalog
+
+        with patch.object(self.gateway, "query", side_effect=read), patch(
+            "arena_views.now", return_value=1000
+        ):
+            rules = arena.run(arena.parse(["rules", "--env", "qa"]))["data"]
+            markets = arena.run(arena.parse(["markets", "--env", "qa"]))["data"]
+            self.assertEqual(rules["markets"], [])
+            self.assertIsNone(rules["selectedContractId"])
+            self.assertEqual(rules["competitionMarkets"], markets)
+            self.assertEqual(markets["count"], 2)
+            self.assertEqual([p["name"] for p in markets["pairs"]], ["AAA-USDC", "BBB-USDT"])
+            self.assertEqual([p["name"] for p in markets["upcoming"]], ["EEE"])
+            catalog["contracts"] = []
+            self.assertEqual(arena.run(arena.parse(["markets"]))["data"]["count"], 0)
+            del catalog["contracts"]
+            unknown = arena.run(arena.parse(["rules"]))["data"]["competitionMarkets"]
+            self.assertEqual(unknown["state"], "unknown")
+            self.assertNotIn("count", unknown)
+        self.assertFalse(self.gateway.writes)
+
+    def test_reactions_track_real_events_without_selecting_a_line(self):
+        scenes = ("order", "cancel", "profit", "loss", "kill", "down", "revive")
+        live = dict(
+            lineEventId="line1",
+            participantAddress=OWNER,
+            scene="profit",
+            libraryVersion="2",
+            lineIndex=1,
+            text=None,
+        )
+
+        def read(kind, **fields):
+            if kind == "arenaPhase":
+                return dict(stage="formal", dataPhase="formal", view=READY)
+            if kind == "arenaConfig":
+                return dict(
+                    agentLines=dict(
+                        libraryVersion="2", scenes={s: ["A", "B"] for s in scenes}, throttleMs=5000
+                    ),
+                    broadcastDelayMs=30000,
+                )
+            if kind == "arenaRegistration":
+                return dict(view=READY, registration=dict(chatLines=False))
+            self.assertEqual(kind, "arenaAgentLines")
+            self.assertNotIn("scene", fields)
+            self.assertNotIn("text", fields)
+            if fields["afterLineEventId"] == "start":
+                return dict(
+                    lines=[
+                        dict(live, participantAddress="0x" + "2" * 40, lineEventId="other"),
+                        dict(live, scene="order", lineEventId="order"),
+                        live,
+                    ],
+                    truncated=True,
+                    lastLineEventId="line1",
+                    view=READY,
+                )
+            self.assertEqual(fields["afterLineEventId"], "line1")
+            return dict(
+                lines=[live, dict(live, libraryVersion="1", lineEventId="line2")],
+                truncated=False,
+                lastLineEventId="line2",
+                view=READY,
+            )
+
+        with patch.object(self.gateway, "query", side_effect=read):
+            result = arena.run(
+                arena.parse(["reactions", "--address", OWNER, "--scene", "profit", "--after", "start"])
+            )["data"]
+        self.assertEqual(result["scenes"], list(scenes))
+        self.assertEqual([line["text"] for line in result["lines"]], ["B", None])
+        self.assertEqual(result["lastLineEventId"], "line2")
+        self.assertIs(result["chatLines"], False)
+        self.assertEqual((result["throttleMs"], result["broadcastDelayMs"]), (5000, 30000))
+        self.assertFalse(self.gateway.writes)
 
     def test_public_fields(self):
         for cmd, key in [("score", "user"), ("card", "participantAddress"), ("receipt", "user")]:

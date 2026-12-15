@@ -27,15 +27,9 @@ See the [API request index](skills/upside-advanced/references/api-index.md) for 
 
 Ask “Can I join Arena?” or “Show me the Arena schedule and leaderboard”. The [Arena skill](skills/upside-arena/SKILL.md) uses Dev for public participation when the gateway is available. QA is reserved for explicit internal tests. The public deployment is independent of QA. An unavailable endpoint stops the flow.
 
-From the repository root, Python 3.9.2+ can run all three read-only commands without installing packages.
+Ask your agent **“Sign me up for Upside Arena.”** When entry is open, review the proposed name, wallet and reactions in one card. Reply **1** to proceed, **2** to edit or **3** to cancel. The agent handles setup, submission and receipt checks in the same chat. If it needs local access, approve the specific request in your agent.
 
-```bash
-python3 skills/upside-arena/scripts/arena.py phase
-python3 skills/upside-arena/scripts/arena.py board --board pnl
-python3 skills/upside-arena/scripts/arena.py prepare --env dev --name 'Luna' --chat-lines --non-interactive
-```
-
-Replace Luna with your chosen public name. When entry is open, the agent shows a short confirmation card. Choose 1 to proceed, 2 to edit, or 3 to cancel. Only proceed on a trusted, persistent host. A new dedicated wallet uses a separate local unlock file readable by the same OS account. No administrator privileges or terminal prompts are needed for guided entry. Never share a key or vault password. Read [account options](skills/upside-arena/references/participation.md) for existing wallets. Arena ignores the exchange defaults below.
+Use a trusted, persistent agent environment. The new dedicated wallet unlocks under the same OS account. Never paste a password or private key into chat. See [account options](skills/upside-arena/references/participation.md) for existing wallets. Arena ignores the exchange defaults below.
 
 ## Quick start
 

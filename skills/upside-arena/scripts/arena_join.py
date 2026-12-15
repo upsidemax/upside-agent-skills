@@ -5,12 +5,14 @@ import hashlib
 import os
 from pathlib import Path
 import secrets
+import shlex
 import signal
 import sys
 import time
 
 from arena_api import check_execution, CAMPAIGN, GatewayError, Rejected, canonical, need, now, profile_path
 import arena_protocol as protocol
+from arena_binding import optional_binding, slots, owner_id
 from arena_wallet import Signer, Vault, envelope, local_env, private_read
 
 
@@ -28,12 +30,13 @@ def entry_pending(vault, phase):
 
 
 class Run:
-    def __init__(self, vault, wire, intent):
+    def __init__(self, vault, wire, intent, agent_minutes=protocol.DEFAULT_AGENT_MINUTES):
+        self.agent_minutes = agent_minutes
         self.v = vault
         self.w = wire
         self.i = intent
 
-    def write(self, label, signer, action):
+    def write(self, label, signer, action, *, renewal_check=None):
         name = "sent-" + label + ".json"
         entry = label == "entry-" + self.i["phase"] and action["type"] in (
             "arenaRegister",
@@ -53,7 +56,12 @@ class Run:
         env = envelope(signer, action, n)
         # A wallet prompt may span a stage change. Do not record a send until
         # the operation is still authorized for this exact round.
-        stage = self.current_stage(require_entry=action["type"] != "arenaSettings")
+        if renewal_check is not None:
+            need(action["type"] == "approveAgent", "invalid-renewal")
+            renewal_check()
+        stage = self.current_stage(
+            require_entry=action["type"] != "arenaSettings" and renewal_check is None
+        )
         need(stage == self.i["phase"], "phase-changed-stop")
         # Consume retry eligibility durably before sending. A crash or lost reply
         # leaves an ordinary observe-only marker, even on the second attempt.
@@ -151,25 +159,7 @@ class Run:
         actual_id = row.get(id_key) if row else None
         chat = row.get("chatLines") if row and type(row.get("chatLines")) is bool else None
         match = "unknown" if chat is None else ("matched" if chat == self.i["chatLines"] else "mismatch")
-        binding = {"state": "unknown", "validUntilMs": None}
-        try:
-            own = protocol._binding(self.w.query, self.i["owner"])
-            agent = protocol._binding(self.w.query, self.i["agent"])
-            expiry = protocol._uint(agent.get("validUntil"))
-            valid = (
-                own.get("isAgent") is False
-                and own.get("kind") == "USER"
-                and protocol._uint(own.get("accountId")) > 0
-                and agent.get("isAgent") is True
-                and agent.get("kind") == "USER"
-                and protocol._uint(agent.get("accountId"))
-                == protocol._uint(own.get("accountId"))
-                == protocol._uint(agent.get("masterId"))
-                and (expiry == 0 or expiry > now())
-            )
-            binding = {"state": "verified" if valid else "mismatch-or-expired", "validUntilMs": expiry}
-        except (protocol.ProofError, Rejected, KeyError, TypeError, ValueError):
-            pass
+        binding = optional_binding(self.w.query, self.i["owner"], self.i["agent"])
         return {
             "environment": self.i["env"],
             "mainAddress": self.i["owner"],
@@ -372,15 +362,17 @@ class Run:
                 "agent-unbound-review-required",
             )
             protocol.assert_fresh_agent(self.w.query, agent.address)
-            slots = self.w.query("userAgents", accountId=str(ident))
-            need(
-                protocol._uint(slots.get("accountId")) == ident and isinstance(slots.get("agents"), list),
-                "agent-list-unverified",
-            )
-            for slot in slots["agents"]:
-                if slot.get("name") == "arena-client":
-                    need(protocol._address(slot.get("address")) == agent.address, "arena-agent-name-in-use")
-            expiry = now() + protocol.MAX_TTL_MS
+            # A newly imported profile may lack local send markers even
+            # though the gateway still retains an expired delegation.
+            for slot in slots(self.w.query, ident):
+                if slot["agentAddress"] == agent.address:
+                    raise Rejected(
+                        "agent-expired-review-required"
+                        if slot["expired"]
+                        else "agent-unbound-review-required"
+                    )
+                need(slot["name"] != "arena-client", "arena-agent-name-in-use")
+            expiry = now() + self.agent_minutes * 60_000
             self.write(
                 "agent-" + self.i["phase"],
                 owner,
@@ -498,7 +490,7 @@ def local_operation(a, wire):
         if a.confirm is None:
             confirm(
                 a,
-                "USER setup, MD1, agent trading permission (15 min if needed), one entry. No orders or transfers.",
+                f"USER setup, MD1, agent trading permission ({a.agent_minutes} min if needed), one entry. No orders or transfers.",
             )
         stage = Run(vault, wire, {}).phase()
         need(stage == a.phase, "phase-changed-stop")
@@ -557,7 +549,7 @@ def local_operation(a, wire):
                 )
                 intent["businessId"] = identifier
             vault.save(intent_name, intent)
-        return Run(vault, wire, intent).join(owner, agent)
+        return Run(vault, wire, intent, a.agent_minutes).join(owner, agent)
 
 
 def confirm(a, scope):
@@ -586,7 +578,8 @@ def settings(a, vault, wire):
         and receipt.get("state") == ("registered" if a.phase == "formal" else "accepted"),
         "entry-unverified",
     )
-    confirm(a, "Change automatic reactions only.")
+    if a.confirm is None:
+        confirm(a, "Change automatic reactions only.")
     owner = Signer(vault.decrypt(vault_password(a, vault))["owner"])
     need(owner.address == intent["owner"], "signer-address-mismatch")
     ident = "arena-" + secrets.token_hex(16)
@@ -612,6 +605,8 @@ def vault_password(a, vault, *, create=False):
     if getattr(a, "passphrase_file", None):
         try:
             password = private_read(a.passphrase_file, 4096).decode().rstrip("\r\n")
+        except PermissionError:
+            raise
         except (OSError, UnicodeError):
             raise Rejected("invalid-passphrase-file") from None
         need(
@@ -694,3 +689,102 @@ def load_signers(a, vault):
             "saved-key-binding",
         )
     return owner, agent
+
+
+def renew(a, wire):
+    """Refresh an expired, retained slot only. Never create or replace a binding."""
+    need(profile_path(a).is_dir(), "saved-state-directory-not-found")
+    vault = Vault(profile_path(a), create=False)
+    vault.scope(a.env, readonly=True)
+    need(vault.has("vault.json"), "saved-local-entry-required")
+    saved = [
+        vault.load(f"intent-{stage}.json")
+        for stage in ("test", "formal")
+        if vault.has(f"intent-{stage}.json")
+    ]
+    need(saved, "saved-entry-not-found")
+    owner = protocol._address(saved[0]["owner"])
+    agent = protocol._address(saved[0]["agent"])
+    need(
+        all(
+            i["env"] == a.env and i["name"] == a.name and i["owner"] == owner and i["agent"] == agent
+            for i in saved
+        ),
+        "saved-intent-mismatch",
+    )
+
+    def previous_expiry():
+        account = owner_id(wire.query, owner)
+        records = [
+            r
+            for r in slots(wire.query, account)
+            if r["name"] == "arena-client" or r["agentAddress"] == agent
+        ]
+        need(
+            len(records) == 1
+            and records[0]["name"] == "arena-client"
+            and records[0]["agentAddress"] == agent,
+            "original-slot-not-found",
+        )
+        need(records[0]["expired"], "agent-not-expired")
+        protocol.assert_fresh_agent(wire.query, agent)
+        return records[0]["validUntilMs"]
+
+    previous = previous_expiry()
+    label = f"renew-{previous}"
+    need(not vault.has(f"sent-{label}.json"), "renewal-unconfirmed-check-binding")
+    args = [
+        sys.executable,
+        str(Path(__file__).with_name("arena.py").resolve()),
+        "renew",
+        "--env",
+        a.env,
+        "--name=" + a.name,
+        "--agent-minutes",
+        str(a.agent_minutes),
+    ]
+    if a.state_dir:
+        args += ["--state-dir", str(vault.path.resolve())]
+    if a.passphrase_file:
+        args += ["--passphrase-file", a.passphrase_file]
+    token = hashlib.sha256(
+        canonical([CAMPAIGN, a.phase, owner, agent, previous, str(vault.path.resolve()), args[2:]])
+    ).hexdigest()[:20]
+    if not a.execute:
+        return dict(
+            writes=0,
+            mainAddress=owner,
+            agentAddress=agent,
+            previousValidUntilMs=previous,
+            prompt=f"{a.env} · {a.phase} · {owner}\nRenew arena-client {agent} for {a.agent_minutes} minutes of trading access?\n1. Renew   2. Cancel",
+            executeCommand=shlex.join(args + ["--execute", "--confirm", token]),
+        )
+    need(a.confirm == token, "renewal-confirmation-mismatch")
+    with vault.lock():
+        need(not vault.has(f"sent-{label}.json"), "renewal-unconfirmed-check-binding")
+        material = vault.decrypt(vault_password(a, vault))
+        signer = Signer(material["owner"])
+        need(signer.address == owner and Signer(material["agent"]).address == agent, "saved-key-binding")
+        run = Run(vault, wire, {"phase": a.phase})
+        expiry = now() + a.agent_minutes * 60_000
+
+        def recheck():
+            need(previous_expiry() == previous and now() < expiry, "renewal-state-changed")
+
+        data = run.write(
+            label,
+            signer,
+            dict(
+                type="approveAgent",
+                upsideChain="Testnet",
+                agentAddress=agent,
+                agentName="arena-client",
+                validUntil=expiry,
+            ),
+            renewal_check=recheck,
+        )
+        need(data.get("agentAddress") == agent, "renewal-unconfirmed-check-binding")
+        return run.wait_read(
+            lambda: optional_binding(wire.query, owner, agent),
+            lambda b: b["state"] == "verified" and b["validUntilMs"] == expiry,
+        )

@@ -13,6 +13,7 @@ CHAIN = 9767
 CAMPAIGN = "arena-s1"
 MAX_BYTES = 1_048_576
 READS = {
+    "configs",
     "arenaPhase",
     "arenaConfig",
     "arenaRegistration",
@@ -43,15 +44,18 @@ WRITES = {
 }
 
 
+def profile_root(env):
+    return Path.home() / ".local/share/upside-arena" / env
+
+
+def profile_id(name):
+    return hashlib.sha256(name.encode()).hexdigest()[:24]
+
+
 def profile_path(args):
     if args.state_dir:
         return Path(args.state_dir).expanduser()
-    return (
-        Path.home()
-        / ".local/share/upside-arena"
-        / args.env
-        / hashlib.sha256(args.name.encode()).hexdigest()[:24]
-    )
+    return profile_root(args.env) / profile_id(args.name)
 
 
 class Rejected(ValueError):
@@ -132,6 +136,10 @@ class Wire:
             if r.status != 200 or not isinstance(row, dict) or not row or row.get("status") == "error":
                 raise GatewayError(r.status, row, route)
             return r.status, row
+        except PermissionError:
+            raise Rejected("runtime-network-permission-required") from None
+        except (http.client.HTTPException, OSError):
+            raise Rejected("transport-unavailable") from None
         finally:
             conn.close()
 
@@ -168,6 +176,7 @@ def join_confirmation(a, phase):
         phase,
         a.name,
         a.chat_lines,
+        a.agent_minutes,
         str(profile_path(a).resolve()),
         a.address,
         a.agent_address,
@@ -178,13 +187,29 @@ def join_confirmation(a, phase):
     return hashlib.sha256(canonical(options)).hexdigest()[:20]
 
 
+def settings_confirmation(a):
+    options = [
+        "arenaSettings",
+        CAMPAIGN,
+        a.env,
+        a.phase,
+        a.name,
+        a.chat_lines,
+        str(profile_path(a).resolve()),
+        a.passphrase_file,
+    ]
+    return hashlib.sha256(canonical(options)).hexdigest()[:20]
+
+
 def check_execution(a):
-    if a.command == "join" and a.confirm is not None:
+    if a.command == "settings" and a.confirm is not None:
+        need(a.execute and a.confirm == settings_confirmation(a), "settings-confirmation-mismatch")
+    elif a.command == "join" and a.confirm is not None:
         need(a.execute and a.confirm == join_confirmation(a, a.phase), "entry-confirmation-mismatch")
     else:
         import sys
 
         need(
             sys.stdin.isatty() and sys.stderr.isatty(),
-            "prepare-non-interactive" if a.command == "join" else "run-in-owner-terminal",
+            "prepare-non-interactive" if a.command == "join" else "settings-preview-required",
         )

@@ -5,14 +5,19 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import shlex
 import subprocess
 import sys
 
 from arena_api import (
     check_execution,
+    now,
     join_confirmation,
     profile_path,
+    profile_root,
+    profile_id,
+    settings_confirmation,
     CAMPAIGN,
     CHAIN,
     ENVIRONMENTS,
@@ -22,10 +27,13 @@ from arena_api import (
     need,
 )
 import arena_protocol as protocol
+from arena_binding import binding, optional_binding
+from arena_views import SCENES, competition_markets, reactions
 
 VIEWS = {
     "phase": "arenaPhase",
     "rules": "arenaConfig",
+    "markets": "configs",
     "network": "arenaNetwork",
     "settlement": "arenaSettlement",
     "result": "arenaResult",
@@ -47,61 +55,89 @@ PHASES = ("test", "formal")
 def parse(argv):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     commands = parser.add_subparsers(dest="command", required=True)
-    for command in [*VIEWS, "identity", "prepare", "plan", "join", "observe", "settings"]:
+    for command in [
+        *VIEWS,
+        "binding",
+        "renew",
+        "identity",
+        "reactions",
+        "prepare",
+        "plan",
+        "join",
+        "observe",
+        "settings",
+    ]:
         p = commands.add_parser(command, allow_abbrev=False)
         write = command in ("join", "settings")
         p.add_argument(
             "--env",
             choices=["dev", "qa"],
             default="dev",
-            required=write,
+            required=write or command == "renew",
             help="Dev for public use. QA only for internal testing.",
         )
-        if command in ACCOUNT | {"identity", "join", "prepare"}:
+        if command in ACCOUNT | {"binding", "identity", "join", "prepare", "reactions"}:
             p.add_argument(
                 "--address",
-                required=command in ACCOUNT or command == "identity",
+                required=command in ACCOUNT or command in ("identity", "binding"),
                 help="Main wallet public address",
             )
-        if command in PHASED | {"join", "observe", "settings"}:
+        if command in PHASED | {"join", "observe", "settings", "reactions"}:
             p.add_argument("--phase", choices=PHASES, required=write)
         if command in ("board", "result"):
             p.add_argument("--board", choices=BOARDS, default="pnl")
         if command == "prepare":
             p.add_argument(
-                "--commands", action="store_true", help="Show copyable owner commands when available"
+                "--commands", action="store_true", help="Print the approval card and launcher commands"
             )
+            p.add_argument("--non-interactive", action="store_true", help=argparse.SUPPRESS)
+        if command in ("prepare", "join", "renew"):
             p.add_argument(
-                "--non-interactive",
-                action="store_true",
-                help="Prepare an agent-run entry for owner approval",
+                "--agent-minutes",
+                type=int,
+                default=protocol.DEFAULT_AGENT_MINUTES,
+                help="Finite duration for a new approval, in minutes (default 15)",
             )
-        if command == "join":
-            p.add_argument("--confirm", help="Reviewed options checksum from prepare --non-interactive")
+        if command in ("binding", "receipt"):
+            p.add_argument("--agent-address", help="Exact public API wallet address to verify")
+        if write or command == "renew":
+            p.add_argument("--confirm", help="Reviewed options checksum from the preview")
         if command == "result":
             p.add_argument("--point", choices=[7, 14, 21, 30], type=int, required=True)
             p.add_argument("--version")
-        if command in ("chat", "events"):
+        if command == "reactions":
+            p.add_argument("--scene", choices=SCENES, help="Filter published lines by scene")
+        if command in ("chat", "events", "reactions"):
             p.add_argument("--after", help="Last cursor returned by this feed in the same phase")
-        if command in ("join", "settings", "observe", "prepare"):
-            p.add_argument("--name", required=True)
+        if command in ("join", "settings", "observe", "prepare", "reactions", "renew"):
+            p.add_argument("--name", required=command not in ("prepare", "reactions"))
             p.add_argument("--state-dir")
         if write or command == "prepare":
-            p.add_argument("--chat-lines", action=argparse.BooleanOptionalAction, required=True)
-        if write:
+            p.add_argument("--chat-lines", action=argparse.BooleanOptionalAction, required=write)
+        if write or command == "renew":
             p.add_argument("--execute", action="store_true", help="Submit the approved action")
-        if command in ("join", "prepare"):
-            p.add_argument("--agent-address")
+        if write or command in ("prepare", "renew"):
             p.add_argument(
                 "--passphrase-file", help="Owner-only local file for an existing or imported wallet"
             )
+        if command in ("join", "prepare"):
+            p.add_argument("--agent-address")
             signer = p.add_mutually_exclusive_group()
             signer.add_argument("--env-file")
             signer.add_argument("--wallet-command")
     a = parser.parse_args(argv)
     if getattr(a, "address", None):
         a.address = protocol._address(a.address)
-    if hasattr(a, "name"):
+    if hasattr(a, "agent_minutes"):
+        need(
+            0 < a.agent_minutes and now() + a.agent_minutes * 60_000 < protocol.I64_MAX,
+            "invalid-agent-duration",
+        )
+    if a.command in ("binding", "receipt") and a.agent_address:
+        a.agent_address = protocol._address(a.agent_address)
+    if a.command in ("settings", "renew") and a.passphrase_file:
+        a.passphrase_file = str(Path(a.passphrase_file).expanduser().absolute())
+    if getattr(a, "name", None) is not None:
         need(
             1 <= len(a.name) <= 32 and a.name.isprintable() and a.name == a.name.strip(),
             "invalid-display-name",
@@ -113,7 +149,7 @@ def parse(argv):
                 setattr(a, key, str(Path(value).expanduser().absolute()))
         if a.passphrase_file:
             need(
-                not a.wallet_command and (a.non_interactive if a.command == "prepare" else a.confirm),
+                not a.wallet_command and (a.command == "prepare" or a.confirm),
                 "passphrase-file-requires-non-interactive-vault",
             )
         if a.agent_address:
@@ -128,7 +164,12 @@ def parse(argv):
         if a.agent_address:
             need(a.wallet_command or a.env_file, "agent-signer-required")
         if a.address:
-            need(a.wallet_command or a.env_file, "public-address-is-not-signing-authority")
+            need(
+                a.wallet_command
+                or a.env_file
+                or (a.command == "join" and a.confirm and (profile_path(a) / "vault.json").is_file()),
+                "public-address-is-not-signing-authority",
+            )
     if a.command == "result" and a.version is not None:
         need(re.fullmatch("0|[1-9][0-9]{0,19}", a.version), "invalid-version")
     return a
@@ -173,6 +214,19 @@ def live_quota(wire, address):
 def public(a, wire, phase):
     if a.command == "phase":
         return phase
+    if a.command == "reactions":
+        stage = a.phase or phase.get("dataPhase") or phase.get("stage")
+        need(stage in PHASES, "no-data-phase")
+        if not a.address or a.name or a.state_dir:
+            entries = [item for item in saved_entries(a, stage) if item["phase"] == stage]
+            need(entries, "saved-entry-or-address-required")
+            if len(entries) > 1:
+                return dict(state="choose-profile", profiles=sorted(item["name"] for item in entries))
+            a.address = protocol._address(entries[0]["owner"])
+            a.name = entries[0]["name"]
+        return dict(reactions(wire, stage, a.address, a.scene, a.after), profile=a.name)
+    if a.command == "markets":
+        return competition_markets(wire)
     if a.command == "identity":
         row = protocol._binding(wire.query, a.address)
         return {
@@ -195,6 +249,20 @@ def public(a, wire, phase):
         if a.after:
             fields["afterLineEventId" if a.command == "chat" else "afterEventId"] = a.after
     data = wire.query(VIEWS[a.command], **fields)
+    if a.command == "receipt":
+        return dict(data, agentBinding=optional_binding(wire.query, a.address, a.agent_address))
+    if a.command == "rules":
+        try:
+            markets = competition_markets(wire)
+        except GatewayError as exc:
+            if exc.details["http"] in (403, 429):
+                raise
+            markets = dict(source="configs.contracts", state="unknown", gateway=exc.details)
+        except (Rejected, protocol.ProofError, OSError) as exc:
+            if str(exc) == "runtime-network-permission-required":
+                raise
+            markets = dict(source="configs.contracts", state="unknown")
+        return dict(data, competitionMarkets=markets)
     if a.command == "hp":
         try:
             quota = live_quota(wire, a.address)
@@ -237,8 +305,74 @@ def ensure_dependencies():
     os.execv(str(python), [str(python), str(Path(__file__).resolve()), *sys.argv[1:]])
 
 
+def saved_entries(a, stage):
+    """Read only this environment's public intent metadata, never wallet material."""
+    if a.name is not None or a.state_dir:
+        paths = [profile_path(a)]
+    else:
+        root = profile_root(a.env)
+        if not root.exists():
+            return []
+        paths = sorted(path for path in root.iterdir() if re.fullmatch("[a-f0-9]{24}", path.name))
+    choices = []
+    for path in paths:
+        if not path.exists():
+            continue
+        from arena_wallet import Vault
+
+        vault = Vault(path, create=False)
+        if not any(path.iterdir()):
+            continue
+        vault.scope(a.env, readonly=True)
+        for key in dict.fromkeys([stage, "test", "formal"]):
+            if not vault.has(f"intent-{key}.json"):
+                continue
+            item = vault.load(f"intent-{key}.json")
+            name = item.get("name")
+            need(
+                item.get("env") == a.env
+                and item.get("phase") == key
+                and isinstance(name, str)
+                and 1 <= len(name) <= 32
+                and name.isprintable()
+                and name == name.strip()
+                and type(item.get("chatLines")) is bool
+                and (a.name is None or name == a.name),
+                "saved-intent-mismatch",
+            )
+            need(a.state_dir or path.name == profile_id(name), "saved-intent-mismatch")
+            if a.name or a.state_dir:
+                need(not a.address or item.get("owner") == a.address, "signer-address-mismatch")
+            if not a.address or item.get("owner") == a.address:
+                choices.append(item)
+            break
+        else:
+            need(a.name is not None or not vault.has("vault.json"), "saved-profile-name-required")
+    return choices
+
+
+def settings_preview(a):
+    args = [
+        sys.executable,
+        str(Path(__file__).resolve()),
+        "settings",
+        "--env",
+        a.env,
+        "--phase",
+        a.phase,
+        "--name=" + a.name,
+        "--chat-lines" if a.chat_lines else "--no-chat-lines",
+    ]
+    if a.state_dir:
+        args.extend(["--state-dir", str(profile_path(a).absolute())])
+    if a.passphrase_file:
+        args.extend(["--passphrase-file", a.passphrase_file])
+    args.extend(["--execute", "--confirm", settings_confirmation(a)])
+    return shlex.join(args)
+
+
 def prepare(a, wire, phase, ctx):
-    ctx.update(writes=0, name=a.name, chatLines=a.chat_lines)
+    ctx.update(writes=0)
     if ctx["entry"] not in ("formal-registration", "test-funds"):
         return ctx
     cfg = wire.query("arenaConfig", campaignId=CAMPAIGN)
@@ -246,6 +380,21 @@ def prepare(a, wire, phase, ctx):
         cfg.get("rulesState") == "ready" and cfg.get("view", {}).get("dataState") == "ready",
         "rules-not-ready",
     )
+    entries = saved_entries(a, phase["stage"])
+    if len(entries) > 1:
+        names = sorted(item["name"] for item in entries)
+        return dict(
+            ctx,
+            entry="choose-profile",
+            profiles=names,
+            prompt="Which Arena profile?\n" + "\n".join(f"{i}. {name}" for i, name in enumerate(names, 1)),
+        )
+    prior = entries[0] if entries else None
+    if a.name is None:
+        a.name = prior["name"] if prior else "Racer-" + secrets.token_hex(4)
+    if a.chat_lines is None:
+        a.chat_lines = prior["chatLines"] if prior else True
+    ctx.update(name=a.name, chatLines=a.chat_lines)
     prefix = ["python3", str(Path(__file__).resolve())]
     common = ["--env", a.env, "--phase", phase["stage"], "--name=" + a.name]
     if a.state_dir:
@@ -255,8 +404,10 @@ def prepare(a, wire, phase, ctx):
     if (profile / ("sent-entry-" + phase["stage"] + ".json")).exists():
         from arena_join import Vault, entry_pending
 
-        if entry_pending(Vault(profile), phase["stage"]):
+        if entry_pending(Vault(profile, create=False), phase["stage"]):
             return dict(ctx, entry="observe-original", observeCommand=observe)
+    if prior and prior["phase"] == phase["stage"]:
+        need(prior["chatLines"] == a.chat_lines, "saved-intent-mismatch")
     extra = ["--chat-lines" if a.chat_lines else "--no-chat-lines"]
     if a.address:
         receipt = wire.query("arenaRegistration", campaignId=CAMPAIGN, phase=phase["stage"], user=a.address)
@@ -265,37 +416,40 @@ def prepare(a, wire, phase, ctx):
         need(key in receipt, "missing-entry-view")
         if receipt[key] is not None:
             return dict(ctx, entry="existing-record", data=receipt)
+    wallet = a.address or ("saved wallet" if (profile / "vault.json").exists() else "new dedicated wallet")
+    if prior and not a.address:
+        need((profile / "vault.json").is_file(), "saved-signer-required")
+        # Bind approval to the actual owner even if the profile changes after preview.
+        a.address = protocol._address(prior["owner"])
+        wallet = f"saved wallet {a.address[:6]}…{a.address[-4:]}"
     for option in ("address", "agent_address", "wallet_command", "env_file", "passphrase_file"):
         value = getattr(a, option)
         if value:
             extra += ["--" + option.replace("_", "-"), value]
-    if a.non_interactive:
-        if not a.wallet_command and not a.passphrase_file:
-            need(
-                not a.env_file
-                and (not (profile / "vault.json").exists() or (profile / "unlock.json").exists()),
-                "owner-passphrase-file-required",
-            )
-        extra += ["--confirm", join_confirmation(a, phase["stage"])]
-        action = "Claim test funds" if phase["stage"] == "test" else "Register"
-        wallet = a.address or (
-            "saved wallet" if (profile / "vault.json").exists() else "new dedicated wallet"
+    if not a.wallet_command and not a.passphrase_file:
+        need(
+            not a.env_file
+            and (not (profile / "vault.json").exists() or (profile / "unlock.json").exists()),
+            "owner-passphrase-file-required",
         )
-        environment = "QA (internal)" if a.env == "qa" else "Dev"
-        lines = [
-            f"{environment} · {a.name} · CHAT LOG {'on' if a.chat_lines else 'off'}",
-            f"Wallet: {wallet}"
-            + (
-                " · unlocks under this OS account" if not a.wallet_command and not a.passphrase_file else ""
-            ),
-            "If needed: account setup, MD1 access and 15-minute agent trading permission.",
-            "No orders or transfers."
-            + (" Registration may restrict transfers." if phase["stage"] == "formal" else ""),
-            f"1. {action}   2. Edit   3. Cancel",
-        ]
-        ctx["prompt"] = "\n".join(lines)
-    else:
-        ctx["confirmation"] = a.env + "/" + a.name
+    extra += ["--agent-minutes", str(a.agent_minutes)]
+    extra += ["--confirm", join_confirmation(a, phase["stage"])]
+    action = "Claim test funds" if phase["stage"] == "test" else "Register"
+    environment = "QA (internal)" if a.env == "qa" else "Dev"
+    lines = [
+        f"{environment} · {'Public name' if phase['stage'] == 'formal' else 'Profile'} {a.name} · CHAT LOG {'on' if a.chat_lines else 'off'}",
+        f"Wallet: {wallet}"
+        + (" · unlocks under this OS account" if not a.wallet_command and not a.passphrase_file else ""),
+        f"Includes account setup, MD1 and {a.agent_minutes}-minute agent trading access if needed.",
+        "No orders or transfers."
+        + (
+            " Name and wallet are fixed. Registration may restrict transfers."
+            if phase["stage"] == "formal"
+            else ""
+        ),
+        f"1. {action}   2. Edit   3. Cancel",
+    ]
+    ctx["prompt"] = "\n".join(lines)
     return dict(
         ctx,
         executeCommand=shlex.join(prefix + ["join"] + common + extra + ["--execute"]),
@@ -313,6 +467,8 @@ def run(a):
     }
     write = a.command in ("join", "settings")
     if a.command == "plan" or (write and not a.execute):
+        if a.command == "settings":
+            ctx["executeCommand"] = settings_preview(a)
         return dict(
             ctx,
             mode="offline",
@@ -334,6 +490,8 @@ def run(a):
             ),
         )
     wire = Wire(a.env)
+    if a.command == "binding":
+        return dict(ctx, data=binding(wire.query, a.address, a.agent_address))
     if a.command == "observe":
         from arena_join import participate
 
@@ -344,6 +502,15 @@ def run(a):
         exc.initial_read = True
         raise
     ctx.update(stage=phase.get("stage"), dataPhase=phase.get("dataPhase"), entry=gate(phase))
+    if a.command == "renew":
+        from arena_join import renew
+
+        a.phase = phase.get("stage")
+        need(a.phase in PHASES and phase.get("view", {}).get("dataState") == "ready", "inactive-phase")
+        if a.execute:
+            need(a.confirm, "renew-preview-required")
+            ensure_dependencies()
+        return dict(ctx, data=renew(a, wire))
     if a.command == "prepare":
         return prepare(a, wire, phase, ctx)
     if write:
@@ -395,10 +562,8 @@ def main():
         result = run(a)
         if getattr(a, "commands", False) and "executeCommand" in result:
             print(f"Environment: {a.env} ({result['audience']}) / {CAMPAIGN} / {result['stage']}")
-            print(result.get("prompt", "Owner terminal only. This submits one entry after confirmation."))
+            print(result["prompt"])
             print(result["executeCommand"])
-            if "confirmation" in result:
-                print("Confirmation:", result["confirmation"])
             print("Read-only receipt check:")
             print(result["observeCommand"])
         else:
@@ -408,6 +573,8 @@ def main():
         reason = "operation-incomplete"
         if isinstance(exc, (Rejected, protocol.ProofError)):
             reason = str(exc)
+        elif isinstance(exc, PermissionError):
+            reason = "runtime-file-permission-required"
         elif isinstance(exc, (OSError, TimeoutError)):
             reason = "transport-unavailable"
         elif isinstance(exc, subprocess.CalledProcessError):
@@ -420,15 +587,37 @@ def main():
         if isinstance(exc, GatewayError) and exc.details["http"] == 403:
             error.update(access_denied(a, exc))
             error["gateway"] = {k: v for k, v in error["support"].items() if k in ("http", "requestId")}
+        elif reason in (
+            "runtime-network-permission-required",
+            "runtime-file-permission-required",
+            "dependency-install-failed",
+        ):
+            error["next"] = (
+                "Request the minimum needed access in this agent. Resume the same preview after approval. If a write may have been sent, check its receipt first."
+            )
+        elif reason in ("settings-preview-required", "settings-confirmation-mismatch"):
+            error["next"] = "Run settings without --execute and use its executeCommand after approval."
         elif reason in ("prepare-non-interactive", "entry-confirmation-mismatch"):
             error["next"] = (
-                "Run prepare --non-interactive with the same options. Get approval for the prompt before running executeCommand."
+                "Run prepare with the same options. Get approval for the prompt before running executeCommand."
             )
         elif reason == "restore-original-unlock-file":
             error["next"] = "Restore the original local unlock file from backup. Do not replace the wallet."
         elif reason in ("owner-passphrase-file-required", "invalid-passphrase-file"):
             error["next"] = (
-                "Use an owner-configured private --passphrase-file or the original interactive wallet. Never send a passphrase in chat."
+                "Use a configured private passphrase file or an approved wallet adapter in this agent. Never request secrets in chat."
+            )
+        elif reason in (
+            "renewal-unconfirmed-check-binding",
+            "original-slot-not-found",
+            "agent-not-expired",
+        ):
+            error["next"] = "Check the original agent with binding. Do not replay or replace the approval."
+        elif reason in ("renew-preview-required", "renewal-confirmation-mismatch"):
+            error["next"] = "Preview renew again and obtain approval of the exact duration and address."
+        elif reason == "transport-unavailable":
+            error["next"] = (
+                "Retry a read once on the same host. For an attempted write, check its original receipt or binding first. Never replay an uncertain write."
             )
         elif reason == "entry-rate-limited":
             error["next"] = "Wait retryAfterMs, then rerun the original join command with the same profile."
@@ -436,7 +625,7 @@ def main():
             error["next"] = "Respect retryAfterMs. Retry the read or observe any pending entry."
         elif reason in ("agent-expired-review-required", "agent-unbound-review-required"):
             error["next"] = (
-                "Owner must review and restore the original agent binding separately before joining."
+                "Check binding for the saved agent. For a confirmed expired arena-client slot, preview renew and request explicit approval."
             )
         elif (
             a
@@ -445,7 +634,7 @@ def main():
             not in (
                 "arena-unavailable",
                 "phase-changed-stop",
-                "run-in-owner-terminal",
+                "settings-preview-required",
                 "registration-closed",
                 "dependency-install-failed",
             )

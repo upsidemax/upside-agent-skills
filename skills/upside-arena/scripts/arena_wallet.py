@@ -39,9 +39,9 @@ def private_read(path, limit=65536):
 
 
 class Vault:
-    def __init__(self, path):
+    def __init__(self, path, *, create=True):
         self.path = Path(path).expanduser()
-        if not self.path.exists():
+        if create and not self.path.exists():
             self.path.mkdir(mode=0o700, parents=True)
         s = self.path.lstat()
         need(
