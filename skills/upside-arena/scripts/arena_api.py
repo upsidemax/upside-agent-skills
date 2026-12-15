@@ -1,4 +1,4 @@
-"""Bounded transport. Only the two Arena origins and explicit operations are accepted."""
+"""Bounded transport. Only the Arena origin and explicit operations are accepted."""
 
 import hashlib
 from pathlib import Path
@@ -8,7 +8,7 @@ import ssl
 import time
 import arena_protocol as protocol
 
-ENVIRONMENTS = {"qa": "chainqa.apex.exchange", "dev": "dev.upsidemax.xyz"}
+ENVIRONMENTS = {"dev": "dev.upsidemax.xyz"}
 CHAIN = 9767
 CAMPAIGN = "arena-s1"
 MAX_BYTES = 1_048_576
@@ -33,6 +33,10 @@ READS = {
     "subAccounts",
     "userMarketDeployers",
     "userAccount",
+    "l2Book",
+    "userOrders",
+    "userFills",
+    "ordersByCloids",
 }
 WRITES = {
     "registerAccount",
@@ -42,6 +46,8 @@ WRITES = {
     "arenaTestFunds",
     "arenaSettings",
 }
+# Signed only by the saved profile's delegated agent, after an approved preview.
+TRADES = {"order", "cancel", "cancelByCloid"}
 
 
 def profile_root(env):
@@ -111,7 +117,7 @@ class Wire:
     def call(self, route, body):
         need(route in ("info", "exchange"), "route-not-allowed")
         kind = body.get("type") if route == "info" else body.get("action", {}).get("type")
-        need(kind in (READS if route == "info" else WRITES), "operation-not-allowed")
+        need(kind in (READS if route == "info" else WRITES | TRADES), "operation-not-allowed")
         left = self.end - time.monotonic()
         need(left > 0, "operation-deadline")
         conn = http.client.HTTPSConnection(
@@ -133,7 +139,9 @@ class Wire:
                 row = json.loads(raw, object_pairs_hook=protocol._no_duplicate_keys)
             except ValueError:
                 row = {}
-            if r.status != 200 or not isinstance(row, dict) or not row or row.get("status") == "error":
+            # An asynchronous trade is acknowledged with HTTP 202 and no per-order result.
+            accepted = r.status == 200 or (r.status == 202 and kind in TRADES)
+            if not accepted or not isinstance(row, dict) or not row or row.get("status") == "error":
                 raise GatewayError(r.status, row, route)
             return r.status, row
         except PermissionError:

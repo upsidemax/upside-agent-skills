@@ -16,7 +16,7 @@ import time
 # Observation never imports a signing dependency or unlocks the vault.
 import arena_protocol as protocol
 
-from arena_api import CAMPAIGN, CHAIN, ENVIRONMENTS, Rejected, canonical, need
+from arena_api import CAMPAIGN, CHAIN, ENVIRONMENTS, TRADES, Rejected, canonical, need
 
 
 def private_read(path, limit=65536):
@@ -316,7 +316,8 @@ def envelope(signer, action, nonce):
         )
     else:
         need(
-            kind in {"enrollUserToMarketDeployer", "arenaRegister", "arenaTestFunds", "arenaSettings"},
+            kind in {"enrollUserToMarketDeployer", "arenaRegister", "arenaTestFunds", "arenaSettings"}
+            or kind in TRADES,
             "unsigned-operation",
         )
         primary = "Agent"

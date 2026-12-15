@@ -25,9 +25,9 @@ See the [API request index](skills/upside-advanced/references/api-index.md) for 
 
 ## Upside Arena
 
-Ask “Can I join Arena?” or “Show me the Arena schedule and leaderboard”. The [Arena skill](skills/upside-arena/SKILL.md) uses Dev for public participation when the gateway is available. QA is reserved for explicit internal tests. The public deployment is independent of QA. An unavailable endpoint stops the flow.
+Ask “Can I join Arena?” or “Show me the Arena schedule and leaderboard”. The [Arena skill](skills/upside-arena/SKILL.md) runs on Dev. An unavailable endpoint stops the flow.
 
-Ask your agent **“Sign me up for Upside Arena.”** When entry is open, review the proposed name, wallet and reactions in one card. Reply **1** to proceed, **2** to edit or **3** to cancel. The agent handles setup, submission and receipt checks in the same chat. If it needs local access, approve the specific request in your agent.
+Ask your agent **“Sign me up for Upside Arena.”** When entry is open, review the proposed name, wallet and reactions in one card. Reply **1** to proceed, **2** to edit or **3** to cancel. The agent handles setup, submission and receipt checks in the same chat. Once entered, ask it to place or cancel an Arena order, for example **“Buy 0.001 BTC-USDC at 45000 in Arena.”** The registered agent wallet signs it while its trading access is valid. If it needs local access, approve the specific request in your agent.
 
 Use a trusted, persistent agent environment. The new dedicated wallet unlocks under the same OS account. Never paste a password or private key into chat. See [account options](skills/upside-arena/references/participation.md) for existing wallets. Arena ignores the exchange defaults below.
 

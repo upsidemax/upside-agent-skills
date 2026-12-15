@@ -24,7 +24,7 @@ Each has a YAML frontmatter `description` field that lists the trigger phrases. 
 
 | user says … | route to |
 |---|---|
-| "Arena" / "event registration" / "campaign test funds" / "leaderboard" / "CHAT LOG" | `upside-arena` first, including requests to try or register for Arena |
+| "Arena" / "event registration" / "campaign test funds" / "Arena order" / "leaderboard" / "CHAT LOG" | `upside-arena` first, including requests to try, register for or trade in Arena |
 | "try it" / "let me experience it" / "demo" / "just show me" | `upside-test` (runs a full guided flow) |
 | "create an account" / "sign me up" / "register" / "I want to trade but have no account" | `upside-onboarding` |
 | "buy X" / "sell Y" / "place a limit order" / "cancel my order" / "check my orders" / "what's the BTC price" | `upside-trading` |
@@ -32,7 +32,7 @@ Each has a YAML frontmatter `description` field that lists the trigger phrases. 
 | "subAccounts" / "vaults" / "chain queries" | `upside-advanced` |
 | "give my bot permission to trade" / "TP/SL" / "stop loss" / "what does errorCode 10021 mean" | `upside-advanced` |
 
-For Arena, run only the bundled Arena launcher in the current agent. For signup start with `prepare`, show its confirmation card and complete approved actions here. Use in-app permission requests. Never send users to a terminal. Dev is the public target. QA is for explicitly requested internal testing. Skip the generic preflight, onboarding and test drive below. Never fall back to another environment if the route is unavailable.
+For Arena, run only the bundled Arena launcher in the current agent. For signup start with `prepare`, show its confirmation card and complete approved actions here. Use in-app permission requests. Never send users to a terminal. Place and cancel Arena orders with the same launcher. Arena runs on Dev only. Skip the generic preflight, onboarding and test drive below. Never fall back to another environment if the route is unavailable.
 
 For other requests, if the request spans multiple skills, run onboarding first (it's the prerequisite) and then the target skill.
 

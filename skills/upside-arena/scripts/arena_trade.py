@@ -1,0 +1,403 @@
+"""Orders for a saved Arena profile, signed by its delegated agent. No transfers."""
+
+from decimal import Decimal, InvalidOperation
+import hashlib
+from pathlib import Path
+import re
+import secrets
+import shlex
+import sys
+import time
+
+from arena_api import CAMPAIGN, GatewayError, Rejected, canonical, need, now, profile_path
+import arena_protocol as protocol
+from arena_binding import binding, owner_id
+
+TIFS = {"gtc": "Gtc", "ioc": "Ioc", "alo": "Alo"}
+TIF_LABELS = {"gtc": "good till cancelled", "ioc": "immediate or cancel", "alo": "post-only"}
+# These replies establish that the gateway did not take the request.
+DEFINITE = {400: "trade-rejected", 401: "trade-rejected", 422: "trade-rejected", 429: "trade-rate-limited"}
+
+
+def catalog(wire):
+    data = wire.query("configs")
+    rows = data.get("contracts")
+    need(isinstance(rows, list) and all(isinstance(row, dict) for row in rows), "invalid-market-catalog")
+    return data
+
+
+def contract(data, wanted):
+    """Match one open pair by contract ID, full name or unambiguous base symbol."""
+    sampled = now()
+    live = [
+        row
+        for row in data["contracts"]
+        if row.get("status") == "Active"
+        and isinstance(row.get("name"), str)
+        and protocol._uint(row.get("listingTime", 0)) <= sampled
+    ]
+    if re.fullmatch("[1-9][0-9]{0,9}", wanted):
+        found = [row for row in live if row.get("contractId") == int(wanted)]
+    else:
+        key = wanted.lower()
+        found = [row for row in live if row["name"].lower() == key] or [
+            row for row in live if row["name"].lower().startswith(key + "-")
+        ]
+    need(found, "market-not-found")
+    need(len(found) == 1, "market-ambiguous")
+    row = found[0]
+    for field in ("contractId", "marketDeployerId", "priceScale", "qtyScale"):
+        need(type(row.get(field)) is int and row[field] >= 0, "invalid-market-catalog")
+    for field in ("tickSize", "stepSize", "notionalScaleMultiplier"):
+        need(protocol._uint(row.get(field), protocol.I64_MAX) > 0, "invalid-market-catalog")
+    return row
+
+
+def raw(text, scale, unit, reason):
+    """Exact decimal to wire integer. Never rounds."""
+    try:
+        value = Decimal(text)
+    except InvalidOperation:
+        raise Rejected(reason) from None
+    need(value.is_finite() and value > 0 and len(text) <= 40, reason)
+    scaled = value.scaleb(scale)
+    need(scaled == scaled.to_integral_value() and scaled <= protocol.I64_MAX, reason)
+    need(int(scaled) % int(unit) == 0, reason)
+    return int(scaled)
+
+
+def shown(value, scale):
+    try:
+        return format(Decimal(int(value)).scaleb(-scale), "f")
+    except (TypeError, ValueError):
+        return None
+
+
+def profile(a):
+    """Public profile metadata only. Never unlocks the wallet."""
+    from arena_wallet import Vault
+
+    path = profile_path(a)
+    need(Path(path).is_dir(), "saved-state-directory-not-found")
+    vault = Vault(path, create=False)
+    vault.scope(a.env, readonly=True)
+    saved = [
+        vault.load(f"intent-{stage}.json")
+        for stage in ("test", "formal")
+        if vault.has(f"intent-{stage}.json")
+    ]
+    need(saved, "saved-entry-not-found")
+    owner = protocol._address(saved[0]["owner"])
+    agent = protocol._address(saved[0]["agent"])
+    need(
+        all(
+            i["env"] == a.env and i["name"] == a.name and i["owner"] == owner and i["agent"] == agent
+            for i in saved
+        ),
+        "saved-intent-mismatch",
+    )
+    return vault, owner, agent
+
+
+def authority(wire, owner, agent):
+    """The saved agent must hold a live delegation. Never falls back to the main wallet."""
+    row = binding(wire.query, owner, agent)
+    need(row["state"] != "expired", "agent-expired-review-required")
+    need(row["state"] == "verified", "agent-unbound-review-required")
+    return int(row["accountId"]), row["validUntilMs"]
+
+
+def reader(a, wire):
+    if a.address and not (a.name or a.state_dir):
+        owner = a.address
+    else:
+        need(a.name, "saved-entry-or-address-required")
+        owner = profile(a)[1]
+        need(not a.address or a.address == owner, "signer-address-mismatch")
+    return owner, owner_id(wire.query, owner)
+
+
+ORDER_FIELDS = (
+    "id",
+    "clientOrderId",
+    "contractId",
+    "marketDeployerId",
+    "orderSide",
+    "orderType",
+    "timeInForce",
+    "price",
+    "size",
+    "originalSize",
+    "reduceOnly",
+    "status",
+    "cancelReason",
+    "timestamp",
+)
+FILL_FIELDS = (
+    "execId",
+    "orderId",
+    "contractId",
+    "marketDeployerId",
+    "orderSide",
+    "sideRole",
+    "price",
+    "qty",
+    "notional",
+    "fee",
+    "realizedPnl",
+    "positionBefore",
+    "timeMs",
+)
+
+
+def annotate(rows, data, keep, size_key):
+    """Keep the reconciliation fields and add displayed units beside the raw values."""
+    names = {row.get("contractId"): row for row in data["contracts"]}
+    out = []
+    for row in rows:
+        need(isinstance(row, dict), "invalid-order-page")
+        pair = names.get(row.get("contractId"))
+        item = {key: row[key] for key in keep if key in row}
+        if pair:
+            item["contract"] = pair.get("name")
+            item["displayPrice"] = shown(row.get("price"), pair.get("priceScale", 0))
+            item["displaySize"] = shown(row.get(size_key), pair.get("qtyScale", 0))
+        out.append(item)
+    return out
+
+
+def book(a, wire):
+    pair = contract(catalog(wire), a.contract)
+    data = wire.query("l2Book", asset=str(pair["contractId"]))
+    levels = data.get("levels")
+    need(
+        isinstance(levels, list) and len(levels) == 2 and all(isinstance(side, list) for side in levels),
+        "invalid-book",
+    )
+
+    def side(rows):
+        return [
+            dict(
+                price=shown(row.get("px"), pair["priceScale"]),
+                size=shown(row.get("sz"), pair["qtyScale"]),
+            )
+            for row in rows[: a.depth]
+            if isinstance(row, dict)
+        ]
+
+    return dict(
+        contract=pair["name"],
+        contractId=pair["contractId"],
+        marketDeployerId=pair["marketDeployerId"],
+        priceStep=shown(pair["tickSize"], pair["priceScale"]),
+        sizeStep=shown(pair["stepSize"], pair["qtyScale"]),
+        maxOrderSize=shown(pair.get("maxOrderSize"), pair["qtyScale"]),
+        markPrice=shown(data.get("markPx"), pair["priceScale"]),
+        oraclePrice=shown(data.get("oraclePx"), pair["priceScale"]),
+        bids=side(levels[0]),
+        asks=side(levels[1]),
+        timeMs=data.get("time"),
+    )
+
+
+def orders(a, wire):
+    owner, account = reader(a, wire)
+    data = catalog(wire)
+    pair = contract(data, a.contract) if a.contract else None
+    markets = [pair["marketDeployerId"]] if pair else protocol._markets(wire.query, account)
+    rows, truncated = [], False
+    for market in markets:
+        fields = dict(accountId=str(account), marketDeployerId=market)
+        if pair:
+            fields["contractId"] = pair["contractId"]
+        page = wire.query("userOrders", **fields)
+        need(
+            protocol._uint(page.get("accountId")) == account and isinstance(page.get("orders"), list),
+            "invalid-order-page",
+        )
+        rows += page["orders"]
+        truncated = truncated or page.get("truncated") is True
+    rows = annotate(rows, data, ORDER_FIELDS, "size")
+    return dict(mainAddress=owner, accountId=str(account), count=len(rows), orders=rows, truncated=truncated)
+
+
+def fills(a, wire):
+    owner, account = reader(a, wire)
+    data = catalog(wire)
+    fields = dict(accountId=str(account), limit=a.limit)
+    if a.contract:
+        fields["contractId"] = contract(data, a.contract)["contractId"]
+    page = wire.query("userFills", **fields)
+    need(
+        protocol._uint(page.get("accountId")) == account and isinstance(page.get("fills"), list),
+        "invalid-fill-page",
+    )
+    rows = annotate(page["fills"], data, FILL_FIELDS, "qty")
+    return dict(
+        mainAddress=owner,
+        accountId=str(account),
+        count=len(rows),
+        fills=rows,
+        truncated=page.get("truncated") is True or len(rows) >= a.limit,
+    )
+
+
+def build(a, wire, account):
+    """Return the unsigned action and its one-line description."""
+    data = catalog(wire)
+    pair = contract(data, a.contract)
+    if a.command == "cancel":
+        if a.order_id:
+            action = {"type": "cancel", "cancels": [{"a": pair["contractId"], "o": int(a.order_id)}]}
+            target = "order " + a.order_id
+        else:
+            action = {"type": "cancelByCloid", "cancels": [{"a": pair["contractId"], "cloid": a.cloid}]}
+            target = "client order " + a.cloid
+        return data, pair, action, f"Cancel {target} on {pair['name']}"
+    need(pair["marketDeployerId"] in protocol._markets(wire.query, account), "market-not-enrolled")
+    price = raw(a.price, pair["priceScale"], pair["tickSize"], "invalid-price-step")
+    size = raw(a.size, pair["qtyScale"], pair["stepSize"], "invalid-size-step")
+    if pair.get("maxOrderSize") is not None:
+        need(size <= protocol._uint(pair["maxOrderSize"], protocol.I64_MAX), "size-above-market-limit")
+    minimum = protocol._uint(data.get("minNotionalValue", "0"), protocol.I64_MAX)
+    notional = price * size * int(pair["notionalScaleMultiplier"])
+    # Only a reducing order may fall below the exchange minimum.
+    need(a.reduce_only or notional >= minimum, "below-minimum-notional")
+    action = {
+        "type": "order",
+        "orders": [
+            {
+                "a": pair["contractId"],
+                "b": a.side == "buy",
+                "p": str(price),
+                "s": str(size),
+                "r": a.reduce_only,
+                "t": {"limit": {"tif": TIFS[a.tif]}},
+                "c": a.cloid,
+            }
+        ],
+        "grouping": "na",
+    }
+    text = (
+        f"{a.side.capitalize()} {shown(size, pair['qtyScale'])} {pair['name']} at "
+        f"{shown(price, pair['priceScale'])} ({TIF_LABELS[a.tif]}{', reduce-only' if a.reduce_only else ''})"
+    )
+    return data, pair, action, text
+
+
+def agent_signer(a, vault, agent):
+    from arena_wallet import Signer
+
+    if a.wallet_command:
+        return Signer(address=agent, command=a.wallet_command, env=a.env)
+    from arena_join import vault_password
+
+    need(vault.has("vault.json"), "saved-signer-required")
+    signer = Signer(vault.decrypt(vault_password(a, vault))["agent"])
+    need(signer.address == agent, "saved-key-binding")
+    return signer
+
+
+def outcome(code, body):
+    response = body.get("response", {}) if isinstance(body, dict) else {}
+    data = response.get("data", response) if isinstance(response, dict) else {}
+    statuses = data.get("statuses") if isinstance(data, dict) else None
+    result = dict(http=code, requestId=body.get("requestId") if isinstance(body, dict) else None)
+    if code != 200 or not isinstance(statuses, list) or len(statuses) != 1:
+        # Acceptance alone proves neither a resting order, a fill nor a cancellation.
+        return dict(result, state="accepted-unconfirmed")
+    item = statuses[0]
+    if item == "success":
+        state = "cancelled"
+    elif isinstance(item, dict) and ("error" in item or "errorCode" in item):
+        state = "rejected"
+    elif isinstance(item, dict) and "filled" in item:
+        state = "filled"
+    elif isinstance(item, dict) and "resting" in item:
+        state = "resting"
+    else:
+        state = "unknown"
+    return dict(result, state=state, status=item)
+
+
+def trade(a, wire):
+    """Preview without --execute. Submit only the exact action that was previewed."""
+    vault, owner, agent = profile(a)
+    account, expiry = authority(wire, owner, agent)
+    if a.command == "order" and a.cloid is None:
+        need(not a.execute, "trade-preview-required")
+        a.cloid = str(secrets.randbelow(1 << 62) + 1)
+    data, pair, action, text = build(a, wire, account)
+    args = [sys.executable, str(Path(__file__).with_name("arena.py").resolve()), a.command]
+    args += ["--env", a.env, "--name=" + a.name, "--contract", str(pair["contractId"])]
+    if a.command == "order":
+        args += ["--side", a.side, "--price", a.price, "--size", a.size, "--tif", a.tif]
+        args += ["--reduce-only"] if a.reduce_only else []
+    args += ["--order-id", a.order_id] if getattr(a, "order_id", None) else ["--cloid", a.cloid]
+    if a.state_dir:
+        args += ["--state-dir", str(vault.path.resolve())]
+    for option in ("passphrase_file", "wallet_command"):
+        if getattr(a, option):
+            args += ["--" + option.replace("_", "-"), getattr(a, option)]
+    token = hashlib.sha256(
+        canonical([CAMPAIGN, a.env, a.name, str(vault.path.resolve()), owner, agent, action, args[3:]])
+    ).hexdigest()[:20]
+    summary = dict(
+        mainAddress=owner,
+        agentAddress=agent,
+        agentValidUntilMs=expiry,
+        contract=pair["name"],
+        contractId=pair["contractId"],
+        action=action,
+    )
+    if not a.execute:
+        return dict(
+            summary,
+            writes=0,
+            prompt=f"Dev · {a.name} · agent {agent[:6]}…{agent[-4:]}\n{text}?\n1. Submit   2. Cancel",
+            executeCommand=shlex.join(args + ["--execute", "--confirm", token]),
+        )
+    need(a.confirm == token, "trade-confirmation-mismatch")
+    with vault.lock():
+        marker = f"sent-order-{a.cloid}.json" if a.command == "order" else None
+        # One client order ID is submitted at most once. Reconcile instead of resending.
+        need(not marker or not vault.has(marker), "order-already-sent-reconcile")
+        from arena_wallet import envelope
+
+        signer = agent_signer(a, vault, agent)
+        nonce = now()
+        previous = [vault.load(p.name)["nonce"] for p in vault.path.glob("sent-*.json")]
+        if previous and nonce <= max(previous):
+            time.sleep(0.002)
+            nonce = now()
+        need(not previous or nonce > max(previous), "nonce-clock-regressed")
+        request = dict(envelope(signer, action, nonce), sync=True)
+        # A wallet prompt can outlive the delegation.
+        authority(wire, owner, agent)
+        if marker:
+            digest = hashlib.sha256(canonical(action)).hexdigest()
+            vault.save(marker, {"nonce": nonce, "actionSHA256": digest})
+        try:
+            code, body = wire.call("exchange", request)
+        except GatewayError as exc:
+            reason = DEFINITE.get(exc.details.get("http"))
+            if reason:
+                exc.args = (reason,)
+            raise
+    result = dict(summary, nonce=nonce, **outcome(code, body))
+    if a.command == "order":
+        try:
+            page = wire.query(
+                "ordersByCloids",
+                accountId=str(account),
+                marketDeployerId=pair["marketDeployerId"],
+                cloids=[a.cloid],
+            )
+            result["readback"] = annotate(page.get("orders") or [], data, ORDER_FIELDS, "size")
+        except (ValueError, KeyError, TypeError, OSError):
+            result["readback"] = None
+    return result
+
+
+def run(a, wire):
+    return {"book": book, "orders": orders, "fills": fills, "order": trade, "cancel": trade}[a.command](a, wire)

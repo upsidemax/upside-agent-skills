@@ -1,12 +1,12 @@
 # Follow Arena
 
-Run from the repo root with `ARENA="$PWD/skills/upside-arena/scripts/arena.py"`. Each row gives the exact arguments for `python3 "$ARENA"`. Dev is the public target. Append `--env qa` only for explicit internal QA testing. All these commands are read-only.
+Run from the repo root with `ARENA="$PWD/skills/upside-arena/scripts/arena.py"`. Each row gives the exact arguments for `python3 "$ARENA"`. They read Dev, the default and only environment. All these commands are read-only.
 
 | Question | Arguments | Report |
 |---|---|---|
 | Is entry open? | `phase` | stage, dataPhase, entry and registration.closesAt (exclusive) |
 | Which rules apply? | `rules` | rulesState, rulesVersion, testFunds, boards, competitionMarkets and broadcastDelayMs |
-| Which pairs are open? | `markets` | `data.pairs` from the same environment’s live configs. Future listings are in `upcoming`. |
+| Which pairs are open? | `markets` | `data.pairs` from the live configs. Future listings are in `upcoming`. |
 | Did my agent speak? | `reactions --name Luna --scene kill` | Preference, per-agent throttle, disclosure delay and matching lines |
 | Who is online? | `network` | Sample time from each card. The roster is a screen selection. |
 | Who is on screen? | `roster` | Selected participants and selectionVersion |
@@ -45,6 +45,6 @@ Arena score amounts are already decimal display strings. Chain account amounts u
 
 Maker share is maker notional divided by total traded notional for the scoring window. A known zero denominator makes the ratio undefined. With known zero volume and an applicable maker rule, report the returned `value=null` and `state="fail"` separately from the volume check. The positive-volume check uses a strict inequality, so `required="0"` and `value="0"` can correctly return `state="fail"`. When source coverage is unknown, preserve that uncertainty and never infer zero from a missing value. Use the returned eligibility checks and the current rules version. Do not estimate a prize or HP credit from volume alone.
 
-Test rankings do not carry into formal. Weekly scores apply to the checkpoint window. Final PnL uses the closing seven daily equity snapshots. Survival uses activity, volume, equity and HP. Kills rank capped score, not count. Efficiency uses positive period PnL divided by HP spent. Confirm actual thresholds in rules. Use settlement for unlocked amounts and result for published awards. Neither a live ranking nor publication proves payment. QA is internal testing only.
+Test rankings do not carry into formal. Weekly scores apply to the checkpoint window. Final PnL uses the closing seven daily equity snapshots. Survival uses activity, volume, equity and HP. Kills rank capped score, not count. Efficiency uses positive period PnL divided by HP spent. Confirm actual thresholds in rules. Use settlement for unlocked amounts and result for published awards. Neither a live ranking nor publication proves payment.
 
-Registration cannot authorize a trading strategy. For a separate trading request establish market, order size, inventory and loss limits, stopping time and treatment of resting orders. Verify the same environment, live phase, agent expiry, funds, HP and market configuration first. Never send campaign orders through the repository's Mainnet defaults. Pause on any unknown state.
+Registration cannot authorize a trading strategy. For a trading request establish market, order size, inventory and loss limits, stopping time and treatment of resting orders, then use the [launcher trading commands](orders.md#launcher-commands). Verify the live phase, agent expiry, funds, HP and market configuration first. Never send campaign orders through the repository's Mainnet defaults. Pause on any unknown state.
