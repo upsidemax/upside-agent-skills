@@ -234,6 +234,119 @@ class ArenaTests(unittest.TestCase):
             self.join()
         self.assertNotIn("arenaRegister", self.gateway.writes)
 
+    def test_entry_rate_limit_preserves_intent_and_waits(self):
+        attempts = []
+        original = self.gateway.call
+
+        def limited(route, env):
+            if env["action"]["type"] == "arenaRegister":
+                attempts.append(env)
+                if len(attempts) == 1:
+                    raise arena_api.GatewayError(
+                        429, dict(code="ACTIVITY_RATE_LIMIT", retryAfterMs=60000), route
+                    )
+            return original(route, env)
+
+        self.gateway.stage = "formal"
+        with patch.object(self.gateway, "call", side_effect=limited):
+            with self.assertRaisesRegex(arena_api.GatewayError, "entry-rate-limited"):
+                self.join()
+            with self.assertRaisesRegex(arena_api.GatewayError, "entry-rate-limited"):
+                self.join()
+            with self.assertRaisesRegex(arena_api.GatewayError, "entry-rate-limited"):
+                arena.run(self.args("prepare", "--chat-lines"))
+            self.assertEqual(len(attempts), 1)
+            with patch("arena_join.now", return_value=arena_api.now() + 61000):
+                self.assertIn("executeCommand", arena.run(self.args("prepare", "--chat-lines")))
+                self.assertEqual(self.join()["originalIdMatch"], "matched")
+        self.assertEqual(len(attempts), 2)
+        self.assertEqual(attempts[0]["action"], attempts[1]["action"])
+        self.assertGreater(attempts[1]["nonce"], attempts[0]["nonce"])
+        self.assertNotEqual(attempts[0]["signature"], attempts[1]["signature"])
+
+    def test_retry_timeout_consumes_permission(self):
+        original = self.gateway.call
+
+        def limited(route, env):
+            if env["action"]["type"] == "arenaTestFunds":
+                raise arena_api.GatewayError(429, dict(code="ACTIVITY_RATE_LIMIT", retryAfterMs=0), route)
+            return original(route, env)
+
+        with patch.object(self.gateway, "call", side_effect=limited):
+            with self.assertRaisesRegex(arena_api.GatewayError, "entry-rate-limited"):
+                self.join()
+        with patch.object(self.gateway, "call", side_effect=TimeoutError):
+            with self.assertRaises(TimeoutError):
+                self.join()
+        self.assertEqual(self.join()["originalIdMatch"], "unknown")
+        self.assertEqual(arena.run(self.args("prepare", "--chat-lines"))["entry"], "observe-original")
+
+    def test_unrecognized_limit_does_not_authorize_retry(self):
+        original = self.gateway.call
+
+        def limited(route, env):
+            if env["action"]["type"] == "arenaRegister":
+                raise arena_api.GatewayError(429, dict(code="UNKNOWN", retryAfterMs=0), route)
+            return original(route, env)
+
+        self.gateway.stage = "formal"
+        with patch.object(self.gateway, "call", side_effect=limited):
+            with self.assertRaisesRegex(arena_api.GatewayError, "write-unconfirmed"):
+                self.join()
+        self.assertEqual(self.join()["originalIdMatch"], "unknown")
+        self.assertNotIn("arenaRegister", self.gateway.writes)
+
+    def test_no_automatic_reapproval(self):
+        self.join()
+        self.gateway.stage = "formal"
+        self.gateway.expiry = 1
+        with self.assertRaisesRegex(arena.Rejected, "agent-expired-review-required"):
+            self.join()
+        self.gateway.agent = None
+        with self.assertRaisesRegex(arena.Rejected, "agent-unbound-review-required"):
+            self.join()
+        self.assertEqual(self.gateway.writes, ["registerAccount", "approveAgent", "arenaTestFunds"])
+
+    def test_card_and_result_bindings(self):
+        wire = arena_api.Wire("qa")
+        for kind, fields, key, good, bad in [
+            (
+                "arenaAgentCard",
+                dict(phase="formal", participantAddress=OWNER),
+                "identity",
+                {"participantAddress": OWNER},
+                {"participantAddress": "0x" + "2" * 40},
+            ),
+            (
+                "arenaResult",
+                dict(settlementPoint=1, board="pnl", resultVersion="1"),
+                "resultVersion",
+                "1",
+                "2",
+            ),
+        ]:
+            data = dict(fields, campaignId=arena_api.CAMPAIGN)
+            data.pop("participantAddress", None)
+            with patch.object(wire, "call", return_value=(200, data)):
+                data[key] = good
+                self.assertEqual(wire.query(kind, **fields), data)
+                data[key] = bad
+                with self.assertRaisesRegex(arena.Rejected, "response-binding-mismatch"):
+                    wire.query(kind, **fields)
+                data.pop(key)
+                with self.assertRaisesRegex(arena.Rejected, "response-binding-mismatch"):
+                    wire.query(kind, **fields)
+
+    def test_read_limit_is_distinct_from_unavailable(self):
+        error = arena_api.GatewayError(429, dict(code="IP_READ_LIMIT", retryAfterMs=1234), "info")
+        with patch.object(self.gateway, "query", side_effect=error), patch(
+            "sys.argv", ["arena.py", "phase"]
+        ), patch("builtins.print") as output:
+            self.assertEqual(arena.main(), 1)
+        result = json.loads(output.call_args.args[0])
+        self.assertEqual(result["reason"], "read-rate-limited")
+        self.assertEqual(result["gateway"]["retryAfterMs"], 1234)
+
     def test_lost_response_and_observe(self):
         self.gateway.stage = "formal"
         self.gateway.lose_reply = True

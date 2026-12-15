@@ -9,9 +9,22 @@ import signal
 import sys
 import time
 
-from arena_api import CAMPAIGN, Rejected, canonical, need, now, profile_path
+from arena_api import CAMPAIGN, GatewayError, Rejected, canonical, need, now, profile_path
 import arena_protocol as protocol
 from arena_wallet import Signer, Vault, envelope, local_env
+
+
+def entry_pending(vault, phase):
+    name = "sent-entry-" + phase + ".json"
+    if not vault.has(name):
+        return False
+    deadline = vault.load(name).get("retryAtMs")
+    if type(deadline) is not int or deadline <= 0:
+        return True
+    remaining = deadline - now()
+    if remaining > 0:
+        raise GatewayError(429, {"code": "ACTIVITY_RATE_LIMIT", "retryAfterMs": remaining}, "entry")
+    return False
 
 
 class Run:
@@ -21,7 +34,13 @@ class Run:
         self.i = intent
 
     def write(self, label, signer, action):
-        need(not self.v.has("sent-" + label + ".json"), "uncertain-write-observe-only")
+        name = "sent-" + label + ".json"
+        entry = label == "entry-" + self.i["phase"] and action["type"] in ("arenaRegister", "arenaTestFunds")
+        marker = {"actionSHA256": hashlib.sha256(canonical(action)).hexdigest()}
+        retry = self.v.has(name)
+        if retry:
+            need(entry and not entry_pending(self.v, self.i["phase"]), "uncertain-write-observe-only")
+            need(self.v.load(name)["actionSHA256"] == marker["actionSHA256"], "retry-action-mismatch")
         n = now()
         previous = [self.v.load(p.name)["nonce"] for p in self.v.path.glob("sent-*.json")]
         if previous and n <= max(previous):
@@ -33,11 +52,24 @@ class Run:
         # the operation is still authorized for this exact round.
         stage = self.current_stage(require_entry=action["type"] != "arenaSettings")
         need(stage == self.i["phase"], "phase-changed-stop")
-        self.v.save(
-            "sent-" + label + ".json",
-            {"nonce": n, "actionSHA256": hashlib.sha256(canonical(action)).hexdigest()},
-        )
-        code, body = self.w.call("exchange", env)
+        # Consume retry eligibility durably before sending. A crash or lost reply
+        # leaves an ordinary observe-only marker, even on the second attempt.
+        marker["nonce"] = n
+        self.v.save(name, marker, replace_entry=retry)
+        try:
+            code, body = self.w.call("exchange", env)
+        except GatewayError as exc:
+            delay = exc.details.get("retryAfterMs")
+            if (
+                entry
+                and exc.details.get("http") == 429
+                and exc.details.get("code") == "ACTIVITY_RATE_LIMIT"
+                and type(delay) is int
+                and delay >= 0
+            ):
+                self.v.save(name, dict(marker, retryAtMs=now() + delay), replace_entry=True)
+                raise GatewayError(429, exc.details, "entry") from exc
+            raise
         response = body.get("response", {})
         data = response.get("data", response)
         self.v.save(
@@ -260,7 +292,7 @@ class Run:
         # Existing receipt always wins: do not change name/preference or resubmit.
         if self.existing(self.i["phase"]) is not None:
             return self.observe()
-        if self.v.has("sent-entry-" + self.i["phase"] + ".json"):
+        if entry_pending(self.v, self.i["phase"]):
             return self.observe()
         need(self.phase() == self.i["phase"], "phase-changed-stop")
         if self.i["phase"] == "formal":
@@ -323,18 +355,20 @@ class Run:
 
     def ensure_agent(self, owner, agent, ident):
         a = protocol._binding(self.w.query, agent.address)
-        if a.get("isAgent") is not True or (
-            protocol._uint(a.get("validUntil")) != 0 and protocol._uint(a.get("validUntil")) <= now()
-        ):
-            if a.get("isAgent") is True:
-                need(
-                    protocol._uint(a.get("masterId")) == ident
-                    and protocol._uint(a.get("accountId")) == ident
-                    and a.get("kind") == "USER",
-                    "foreign-agent-binding",
-                )
-            else:
-                protocol.assert_fresh_agent(self.w.query, agent.address)
+        if a.get("isAgent") is not True:
+            need(
+                not any(
+                    self.v.has(key)
+                    for key in (
+                        "sent-agent-test.json",
+                        "sent-agent-formal.json",
+                        "sent-entry-test.json",
+                        "sent-entry-formal.json",
+                    )
+                ),
+                "agent-unbound-review-required",
+            )
+            protocol.assert_fresh_agent(self.w.query, agent.address)
             slots = self.w.query("userAgents", accountId=str(ident))
             need(
                 protocol._uint(slots.get("accountId")) == ident and isinstance(slots.get("agents"), list),
@@ -364,12 +398,13 @@ class Run:
             )
         need(
             a.get("isAgent") is True
+            and a.get("kind") == "USER"
             and protocol._uint(a.get("masterId")) == ident
             and protocol._uint(a.get("accountId")) == ident,
             "agent-owner-mismatch",
         )
         expiry = protocol._uint(a.get("validUntil"))
-        need(expiry == 0 or expiry > now(), "agent-expired")
+        need(expiry == 0 or expiry > now(), "agent-expired-review-required")
         return expiry
 
     def check_family(self, owner, agent, ident, expiry):
@@ -483,9 +518,7 @@ def local_operation(a, wire):
                     ),
                     "env-vault-identity-conflict",
                 )
-            if Run(vault, wire, intent).existing(stage) is not None or vault.has(
-                "sent-entry-" + stage + ".json"
-            ):
+            if Run(vault, wire, intent).existing(stage) is not None or entry_pending(vault, stage):
                 return Run(vault, wire, intent).observe()
         owner, agent = load_signers(a, vault)
         if not vault.has("recovery.json"):

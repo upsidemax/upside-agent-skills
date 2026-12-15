@@ -58,8 +58,10 @@ class Vault:
     def has(self, name):
         return (self.path / name).exists()
 
-    def save(self, name, value):
-        # Never replace an intent or uncertainty marker. fsync directory before any send.
+    def save(self, name, value, *, replace_entry=False):
+        # Only the locked enrollment path can transition an entry marker.
+        if replace_entry:
+            need(name in ("sent-entry-formal.json", "sent-entry-test.json"), "invalid-entry-marker")
         temp = self.path / (".new-" + secrets.token_hex(8))
         fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
         try:
@@ -67,7 +69,10 @@ class Vault:
                 f.write(canonical(value))
                 f.flush()
                 os.fsync(f.fileno())
-            os.link(temp, self.path / name, follow_symlinks=False)
+            if replace_entry:
+                os.replace(temp, self.path / name)
+            else:
+                os.link(temp, self.path / name, follow_symlinks=False)
             d = os.open(self.path, os.O_RDONLY)
             try:
                 os.fsync(d)

@@ -52,6 +52,9 @@ python3 "$ARENA" prepare --env qa --name 'Luna' --chat-lines
 | Launcher output | What to do |
 |---|---|
 | `arena-unavailable`, HTTP 400, `unsupported info type` | “Arena is not available on this environment yet.” / “当前环境尚未开放 Arena。” Include requestId. Stop without switching networks. |
+| `read-rate-limited` | Report the gateway code and retryAfterMs. Wait before repeating the read. If interrupted during enrollment, check the original receipt first. |
+| `entry-rate-limited` | Report retryAfterMs in milliseconds. After that delay the owner can rerun the exact same join command. Preserve the original profile and options. |
+| `agent-expired-review-required`, `agent-unbound-review-required` | Stop. The owner must review the original agent binding separately. Never automatically renew or replace it. |
 | Other error, unknown or stale view | Preserve code, reason and request ID. No writes. Follow [recovery](references/participation.md#recovery). |
 | `wait-for-start`, `wait-for-rules`, `wait-for-current-view` | Give the published start when available. Stay read-only. |
 | `test-funds` | Test claim for this main address. Test results do not carry into formal. |

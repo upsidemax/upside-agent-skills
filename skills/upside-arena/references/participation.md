@@ -35,7 +35,7 @@ The adapter receives a JSON object on stdin with method eth_signTypedData_v4, ad
 
 Both send campaignId arena-s1 and the approved chatLines value. Before formal entry the client checks all prior test deliveries, main and sub-account balances, frozen funds, cross and isolated collateral and portfolio groups across joined markets. Any nonzero bucket, incomplete evidence or changed family stops entry. The server decides final eligibility. Never move funds to meet these checks.
 
-The client uses the existing valid agent binding or creates a short approval in the arena-client slot. A different agent in that slot blocks approval. An expired agent needs separate review. No automatic renewals. Keep the same profile for the next round and confirm each round separately.
+The client uses the existing valid agent binding or creates a short approval in the arena-client slot. A different agent in that slot blocks approval. If the approval expired or a previously used agent is unbound, stop. Ask the owner to check the saved agent and main addresses with `identity` and separately restore the binding only if intended. Resume with the same profile once the binding is valid. Keep the same profile for the next round and confirm each round separately.
 
 ## Settings
 
@@ -51,6 +51,8 @@ The first command is an offline preview. Only the owner runs the second after ap
 ## Recovery
 
 - Public reads and previews use Python 3.9.2+ and the standard library. Interactive writes need macOS/Linux, a real terminal and the [signing packages](../scripts/requirements.txt). Missing packages trigger a dedicated local virtual environment on the first authorized execution. For an offline preview use `python3 "$ARENA" plan --env dev`.
+- Only `entry-rate-limited` permits repeating an entry. This requires HTTP 429 with `ACTIVITY_RATE_LIMIT` and a valid retryAfterMs. Wait at least that many milliseconds, then have the owner rerun the original join command unchanged. The client checks the receipt and current eligibility again, keeps the original business ID and action, and signs with a fresh nonce. If a receipt exists it only observes.
+- For `read-rate-limited`, wait the indicated retryAfterMs before repeating a read. If no delay was provided, stop and report the request ID. Never replay a write because a follow-up read was limited.
 - On timeout, interruption or an uncertain entry, use `python3 "$ARENA" observe --env dev --phase formal --name 'Luna'` with the original environment, name, phase and optional `--state-dir`. Without local state use receipt with the original public address and compare the exact ID. Never regenerate IDs or delete send markers to retry.
 - If an account or agent setup receipt is uncertain, check identity for the saved public addresses. A missing entry does not prove setup failed. Keep the run directory. Do not create a second profile.
 - On an uncertain settings response, preserve the settings ID in the local settings record and request verification. Do not infer success from registration or replay a change.

@@ -225,7 +225,10 @@ def prepare(a, wire, phase, ctx):
     observe = shlex.join(prefix + ["observe"] + common)
     profile = profile_path(a)
     if (profile / ("sent-entry-" + phase["stage"] + ".json")).exists():
-        return dict(ctx, entry="observe-original", observeCommand=observe)
+        from arena_join import Vault, entry_pending
+
+        if entry_pending(Vault(profile), phase["stage"]):
+            return dict(ctx, entry="observe-original", observeCommand=observe)
     extra = ["--chat-lines" if a.chat_lines else "--no-chat-lines"]
     if a.address:
         receipt = wire.query("arenaRegistration", campaignId=CAMPAIGN, phase=phase["stage"], user=a.address)
@@ -328,7 +331,15 @@ def main():
         error = {"ok": False, "reason": reason, "environment": a.env if a else None}
         if isinstance(exc, GatewayError):
             error["gateway"] = exc.details
-        if (
+        if reason == "entry-rate-limited":
+            error["next"] = "Wait retryAfterMs, then rerun the original join command with the same profile."
+        elif reason == "read-rate-limited":
+            error["next"] = "Respect retryAfterMs. Retry the read or observe any pending entry."
+        elif reason in ("agent-expired-review-required", "agent-unbound-review-required"):
+            error["next"] = (
+                "Owner must review and restore the original agent binding separately before joining."
+            )
+        elif (
             a
             and getattr(a, "execute", False)
             and reason

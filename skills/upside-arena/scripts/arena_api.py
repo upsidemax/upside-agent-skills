@@ -73,12 +73,17 @@ def now():
 
 class GatewayError(Rejected):
     def __init__(self, status, row, route):
-        super().__init__("arena-unavailable" if route == "info" else "write-unconfirmed-observe-only")
+        reason = "write-unconfirmed-observe-only"
+        if route == "info":
+            reason = "read-rate-limited" if status == 429 else "arena-unavailable"
+        elif route == "entry":
+            reason = "entry-rate-limited"
+        super().__init__(reason)
         self.details = {"http": status}
         if isinstance(row, dict):
             if row.get("message") == "unsupported info type":
                 self.details["message"] = "unsupported info type"
-            for key in ("requestId", "code", "reason", "retryAfterMs"):
+            for key in ("requestId", "code", "reason", "retryAfterMs", "scope"):
                 value = row.get(key)
                 if isinstance(value, (str, int)) and len(str(value)) <= 128:
                     self.details[key] = value
@@ -130,7 +135,15 @@ class Wire:
         need(isinstance(data, dict), "invalid-read-shape")
         if kind.startswith("arena"):
             need(data.get("campaignId") == CAMPAIGN, "campaign-mismatch")
-            for field in ("phase", "user", "board", "settlementPoint"):
+            for field in ("phase", "user", "board", "settlementPoint", "resultVersion"):
                 if field in fields:
                     need(data.get(field) == fields[field], "response-binding-mismatch")
+            if kind == "arenaAgentCard":
+                identity = data.get("identity")
+                need(
+                    isinstance(identity, dict)
+                    and isinstance(identity.get("participantAddress"), str)
+                    and identity["participantAddress"].lower() == fields["participantAddress"],
+                    "response-binding-mismatch",
+                )
         return data
