@@ -382,7 +382,10 @@ class ArenaTests(unittest.TestCase):
         for amount in (50, 100_000):
             self.assertIn(f'"{amount * 10**6}"', scores)
         orders = (directory / "references/orders.md").read_text()
-        for field in ("userOrders.clientOrderId", "orderHistory.clientOrderId", "userFills.orderId"):
+        for field in (
+            "userOrders.clientOrderId", "orderHistory.clientOrderId", "userFills.orderId",
+            "userFills.execId", "orderHistory.orderId", "`n`", "`si`",
+        ):
             self.assertIn(field, orders)
         for env in ("dev", "qa"):
             for action in ("order", "cancel", "cancelByCloid"):
