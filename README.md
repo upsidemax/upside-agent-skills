@@ -6,7 +6,7 @@ Each skill is a single Markdown file (`SKILL.md`) with a YAML frontmatter header
 
 ## What you get
 
-- **5 skills** — a guided **`upside-test`** to try the whole product in one command (on **Devnet** by default), plus four covering the full trading lifecycle from zero to your first order.
+- **6 skills** — a guided **`upside-test`** to try the whole product in one command (on **Devnet** by default), an Arena participant and spectator skill, plus four covering the full trading lifecycle from zero to your first order.
 - **11 numbered Python scripts** in [`examples/`](examples/) — copy, paste, run.
 - **No CLI dependency** — everything is raw HTTP / WebSocket.
 
@@ -14,6 +14,7 @@ Each skill is a single Markdown file (`SKILL.md`) with a YAML frontmatter header
 
 | skill | when to activate | main flow |
 |---|---|---|
+| [`upside-arena`](skills/upside-arena/SKILL.md) | join or follow Upside Arena | check stage → prepare entry → verify receipt, HP and standings |
 | [`upside-test`](skills/upside-test/SKILL.md) | user wants to **try / experience** the product ("let me try it", "体验") | one-command flows on **Devnet** (by default): register → balance → place & cancel an order, plus live market, explain, tour |
 | [`upside-onboarding`](skills/upside-onboarding/SKILL.md) | user has no account, or funds are 0 | register (Mainnet invitation) → check balance → fund the account if it is 0 |
 | [`upside-trading`](skills/upside-trading/SKILL.md) | user wants to trade, query price, or manage orders | market state → place limit/IOC → query orders → cancel |
@@ -21,6 +22,20 @@ Each skill is a single Markdown file (`SKILL.md`) with a YAML frontmatter header
 | [`upside-advanced`](skills/upside-advanced/SKILL.md) | user asks about bots, TP/SL, or hits a numeric error code | agent delegation (approveAgent), TP/SL entries, full errorCode table |
 
 See the [API request index](skills/upside-advanced/references/api-index.md) for REST and WebSocket examples, including [sub-accounts and vaults](skills/upside-advanced/references/accounts-vaults.md). Typed actions now sign upsideChain (Mainnet or Testnet). For trading, inspect each synchronous result and use the [five-digit reject codes](skills/upside-advanced/references/error-codes.md).
+
+## Upside Arena
+
+Ask “Can I join Arena?” or “帮我查 Arena 赛程和排行榜”. The [Arena skill](skills/upside-arena/SKILL.md) uses Dev for public participation when the gateway is available. QA is reserved for explicit internal tests. The public deployment is independent of QA. An unavailable endpoint stops the flow.
+
+From the repository root, Python 3.9.2+ can run all three read-only commands without installing packages.
+
+```bash
+python3 skills/upside-arena/scripts/arena.py phase
+python3 skills/upside-arena/scripts/arena.py board --board pnl
+python3 skills/upside-arena/scripts/arena.py prepare --env dev --name 'Luna' --no-chat-lines --commands
+```
+
+Replace Luna with your chosen public name. When entry is open, prepare prints the exact owner-terminal command and a separate progress check. Only interactive execution can create an account, authorize an agent or submit an entry. Never share a key or vault password. Read [account options](skills/upside-arena/references/participation.md) for existing wallets. Arena ignores the exchange defaults below.
 
 ## Quick start
 
@@ -96,6 +111,7 @@ Devnet: contact the UpsideMAX team for Devnet funds.
 │   ├── quick_start.py       # one-shot e2e
 │   └── 01_register.py … 10_use_saved_wallet.py
 └── skills/              # AI-agent skill files (Claude / Codex / Cursor)
+    ├── upside-arena/    # event entry, receipts and spectator views
     ├── upside-test/     # guided one-command experience (start here)
     ├── upside-onboarding/
     ├── upside-trading/

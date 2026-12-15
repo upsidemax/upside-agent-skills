@@ -1,0 +1,136 @@
+"""Bounded transport. Only the two Arena origins and explicit operations are accepted."""
+
+import hashlib
+from pathlib import Path
+import http.client
+import json
+import ssl
+import time
+import arena_protocol as protocol
+
+ENVIRONMENTS = {"qa": "chainqa.apex.exchange", "dev": "dev.upsidemax.xyz"}
+CHAIN = 9767
+CAMPAIGN = "arena-s1"
+MAX_BYTES = 1_048_576
+READS = {
+    "arenaPhase",
+    "arenaConfig",
+    "arenaRegistration",
+    "arenaAgentLines",
+    "arenaEvents",
+    "arenaSettlement",
+    "arenaNetwork",
+    "arenaScore",
+    "arenaStatus",
+    "arenaAgentCard",
+    "arenaLeaderboard",
+    "arenaResult",
+    "arenaRoster",
+    "rateLimitStatus",
+    "userAgents",
+    "accountByAddress",
+    "subAccounts",
+    "userMarketDeployers",
+    "userAccount",
+}
+WRITES = {
+    "registerAccount",
+    "approveAgent",
+    "enrollUserToMarketDeployer",
+    "arenaRegister",
+    "arenaTestFunds",
+    "arenaSettings",
+}
+
+
+def profile_path(args):
+    if args.state_dir:
+        return Path(args.state_dir).expanduser()
+    return (
+        Path.home()
+        / ".local/share/upside-arena"
+        / args.env
+        / hashlib.sha256(args.name.encode()).hexdigest()[:24]
+    )
+
+
+class Rejected(ValueError):
+    pass
+
+
+def need(ok, reason):
+    if not ok:
+        raise Rejected(reason)
+
+
+def canonical(x):
+    return json.dumps(x, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+
+
+def now():
+    return int(time.time() * 1000)
+
+
+class GatewayError(Rejected):
+    def __init__(self, status, row, route):
+        super().__init__("arena-unavailable" if route == "info" else "write-unconfirmed-observe-only")
+        self.details = {"http": status}
+        if isinstance(row, dict):
+            if row.get("message") == "unsupported info type":
+                self.details["message"] = "unsupported info type"
+            for key in ("requestId", "code", "reason", "retryAfterMs"):
+                value = row.get(key)
+                if isinstance(value, (str, int)) and len(str(value)) <= 128:
+                    self.details[key] = value
+
+
+class Wire:
+    def __init__(self, env):
+        self.env = env
+        self.host = ENVIRONMENTS[env]
+        self.end = time.monotonic() + 120
+
+    def call(self, route, body):
+        need(route in ("info", "exchange"), "route-not-allowed")
+        kind = body.get("type") if route == "info" else body.get("action", {}).get("type")
+        need(kind in (READS if route == "info" else WRITES), "operation-not-allowed")
+        left = self.end - time.monotonic()
+        need(left > 0, "operation-deadline")
+        conn = http.client.HTTPSConnection(
+            self.host, timeout=min(5, left), context=ssl.create_default_context()
+        )
+        try:
+            conn.request(
+                "POST",
+                "/" + route,
+                canonical(body),
+                {"Content-Type": "application/json", "User-Agent": "UpsideArena/1.0"},
+            )
+            r = conn.getresponse()
+            raw = r.read(MAX_BYTES + 1)
+            need(len(raw) <= MAX_BYTES, "response-too-large")
+            try:
+                row = json.loads(raw, object_pairs_hook=protocol._no_duplicate_keys)
+            except ValueError:
+                row = {}
+            if r.status != 200 or not isinstance(row, dict) or not row or row.get("status") == "error":
+                raise GatewayError(r.status, row, route)
+            return r.status, row
+        finally:
+            conn.close()
+
+    def query(self, kind, **fields):
+        code, row = self.call("info", dict(type=kind, **fields))
+        need(code == 200 and isinstance(row, dict), "read-unavailable")
+        row = row.get("response", row)
+        need(isinstance(row, dict), "invalid-read-shape")
+        if "type" in row:
+            need(row["type"] == kind, "wrong-read-type")
+        data = row.get("data", row)
+        need(isinstance(data, dict), "invalid-read-shape")
+        if kind.startswith("arena"):
+            need(data.get("campaignId") == CAMPAIGN, "campaign-mismatch")
+            for field in ("phase", "user", "board", "settlementPoint"):
+                if field in fields:
+                    need(data.get(field) == fields[field], "response-binding-mismatch")
+        return data

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Upside Arena"
+  short_description: "Join or follow Upside Arena on QA and Dev"
+  default_prompt: "Use $upside-arena to check the current Arena stage on Dev."

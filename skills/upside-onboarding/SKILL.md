@@ -19,6 +19,8 @@ metadata:
 
 # UpsideMAX Onboarding
 
+For Arena requests, use [upside-arena](../upside-arena/SKILL.md) directly. Skip the ordinary exchange workflow below.
+
 First-time flow: wallet generation → registration (invitation required on Mainnet) → balance check → funding. Targets **Mainnet** (`https://upsidemax.xyz`, real funds) by default; Devnet (`https://dev.upsidemax.xyz`) via `UPSIDE_BASE_URL`. A new account starts with a zero balance on both.
 
 ## Intent Routing
