@@ -8,7 +8,7 @@ Option 1 — as a plugin (auto-discovered):
 git clone https://github.com/upsidemax/upside-agent-skills.git ~/.claude/plugins/upside-agent-skills
 ```
 
-Restart Claude Code. The five skills appear in `/skills` — invoke with `Skill(skill: "upside-test")` or by natural language matching the SKILL.md `description`.
+Restart Claude Code. The six skills appear in `/skills` — invoke with `Skill(skill: "upside-test")` or by natural language matching the SKILL.md `description`.
 
 Option 2 — as a workspace:
 
@@ -23,6 +23,10 @@ Claude will discover `skills/*/SKILL.md` files at session start and can route to
 ## Skill invocation semantics
 
 Each `SKILL.md` is written to be **self-loading**: when its frontmatter matches, Claude reads the whole file, follows the "Main flow" section, and reaches for `references/*.md` only if a deeper detail is needed. The examples in `examples/` are also referenced from within each skill — Claude can `Bash python3 examples/01_register.py` directly.
+
+## Arena
+
+For Arena requests use [upside-arena](skills/upside-arena/SKILL.md) directly. Start with `python3 skills/upside-arena/scripts/arena.py phase`. Dev is the public target. Use QA only for explicit internal tests. Never substitute regular onboarding or a demo order.
 
 ## Preferred tool patterns
 

@@ -19,6 +19,8 @@ metadata:
 
 # UpsideMAX — Test Drive
 
+For Arena requests, use [upside-arena](../upside-arena/SKILL.md) directly. Skip the ordinary exchange workflow below.
+
 The fastest way to **experience UpsideMAX**. Every flow is one command that runs
 end-to-end and prints a friendly summary. The test drive runs on **Devnet**
 (`https://dev.upsidemax.xyz`, chainId 9767) by default. Set

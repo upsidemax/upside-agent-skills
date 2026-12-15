@@ -34,7 +34,7 @@ jobs:
       - name: py_compile every example
         run: |
           fail=0
-          for f in examples/*.py; do
+          for f in examples/*.py skills/*/scripts/*.py; do
             python3 -m py_compile "$f" || { echo "❌ $f"; fail=1; }
           done
           [ $fail -eq 0 ] && echo "✓ all examples compile"
@@ -42,4 +42,5 @@ jobs:
       - name: Run offline API tests
         run: |
           python3 -m pip install eth-account eth-keys eth-utils 'eth-hash[pycryptodome]' requests websocket-client
+          python3 -m pip install -r skills/upside-arena/scripts/requirements.txt
           python3 -m unittest discover -s tests
