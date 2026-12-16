@@ -1,6 +1,8 @@
 """Bounded transport. Only Dev /info and /exchange are available."""
 
+from contextlib import contextmanager
 import hashlib
+import signal
 from pathlib import Path
 import http.client
 import json
@@ -124,32 +126,89 @@ class GatewayError(Rejected):
                     self.details[key] = value
 
 
+class _Deadline(BaseException):
+    """Escape optional readback and transport exception handlers."""
+
+
+def _interrupt(*_):
+    raise _Deadline()
+
+
+@contextmanager
+def operation(wire):
+    # The CLI runs on the main thread. A socket timeout alone resets on each
+    # fragment, including header bytes before getresponse() returns.
+    end = getattr(wire, "end", None)
+    if end is None or (hasattr(signal, "setitimer") and signal.getsignal(signal.SIGALRM) is _interrupt):
+        yield
+        return
+    timer = hasattr(signal, "setitimer")
+    if timer:
+        previous = signal.signal(signal.SIGALRM, _interrupt)
+    try:
+        left = end - time.monotonic()
+        if left <= 0:
+            raise _Deadline()
+        if timer:
+            signal.setitimer(signal.ITIMER_REAL, left)
+        yield
+        if time.monotonic() >= end:
+            raise _Deadline()
+    except _Deadline:
+        raise Rejected("write-unconfirmed-observe-only" if getattr(wire, "submitted", False) else "operation-deadline") from None
+    finally:
+        if timer:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, previous)
+
+
 class Wire:
     def __init__(self, env):
         self.env = env
         self.host = ENVIRONMENTS[env]
         self.end = time.monotonic() + 120
+        self.submitted = False
 
     def call(self, route, body):
+        with operation(self):
+            return self._call(route, body)
+
+    def _call(self, route, body):
         need(route in ("info", "exchange"), "route-not-allowed")
         if route == "exchange":
             check_action(body.get("action"))
         else:
             need(isinstance(body.get("type"), str) and body["type"], "invalid-info-type")
         left = self.end - time.monotonic()
-        need(left > 0, "operation-deadline")
+        if left <= 0:
+            raise _Deadline()
         conn = http.client.HTTPSConnection(
             self.host, timeout=min(5, left), context=ssl.create_default_context()
         )
         try:
+            payload = canonical(body)
+            if time.monotonic() >= self.end:
+                raise _Deadline()
+            if route == "exchange":
+                self.submitted = True
             conn.request(
                 "POST",
                 "/" + route,
-                canonical(body),
+                payload,
                 {"Content-Type": "application/json", "User-Agent": "UpsideArena/1.0"},
             )
             r = conn.getresponse()
-            raw = r.read(MAX_BYTES + 1)
+            data = bytearray()
+            while len(data) <= MAX_BYTES:
+                if time.monotonic() >= self.end:
+                    raise _Deadline()
+                chunk = r.read1(min(65536, MAX_BYTES + 1 - len(data)))
+                if not chunk:
+                    break
+                data.extend(chunk)
+            if time.monotonic() >= self.end:
+                raise _Deadline()
+            raw = bytes(data)
             if r.status == 403 and len(raw) > MAX_BYTES:
                 raise GatewayError(403, {}, route)
             need(len(raw) <= MAX_BYTES, "response-too-large")
@@ -164,6 +223,10 @@ class Wire:
             if not accepted or not isinstance(row, dict) or not row or row.get("status") == "error":
                 raise GatewayError(r.status, row, route)
             return r.status, row
+        except TimeoutError:
+            if self.submitted:
+                raise _Deadline() from None
+            raise Rejected("transport-unavailable") from None
         except PermissionError:
             raise Rejected("runtime-network-permission-required") from None
         except (http.client.HTTPException, OSError):

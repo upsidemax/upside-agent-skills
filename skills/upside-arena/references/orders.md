@@ -27,6 +27,8 @@ The [general order guide](../../upside-trading/references/place-order.md) define
 - [Modify](../../upside-trading/references/place-order.md#modify) with exactly one of `--order-id` (alias `--oid`) or `--cloid`. Supply price, size or both in display units. Omitted fields stay unchanged. Check fills first. The new total includes filled quantity. Re-read the order after execution.
 - Use [cancel and cancelAll](../../upside-trading/references/cancel-order.md), [TP/SL and triggers](../../upside-advanced/references/tpsl.md), [leverage](../../upside-trading/references/place-order.md#updateleverage) and the [action index](../../upside-advanced/references/api-index.md#exchange) for raw payloads. `action --json` takes one unsigned agent action, including a batch in a single order action. Supply raw units and check all legs, trigger sources, prices, quantities and fees before approval. Omit envelope fields. The launcher adds the nonce, signature and supported sync flag. It does not provide main-wallet withdrawals, sends or transfers.
 
+The `action --json` preview shows raw wire values. Verify units and risk parameters against the [trading reference](../../upside-trading/references/place-order.md) and [advanced reference](../../upside-advanced/references/api-index.md) before approval.
+
 For example, preview a position stop or a leverage change after verifying the contract and position. Replace the illustrative values before previewing.
 
 ```bash
@@ -34,7 +36,7 @@ python3 "$ARENA" action --name Luna --json '{"type":"tpSl","a":1,"positionSide":
 python3 "$ARENA" action --name Luna --json '{"type":"updateLeverage","a":1,"leverage":3}'
 ```
 
-Preview without `--execute`, show the owner the exact action and its display units, then run the returned command unchanged after approval. Changes invalidate the checksum. New order legs without a client ID receive one in the preview. Each ID is sent at most once across direct and raw orders for the same profile. A reused ID stops the entire batch before submission. A modify or cancel references an existing ID without consuming another placement ID. Reconcile an uncertain send before deciding on any replacement.
+Preview without `--execute`, show the owner the exact action and its display units, then run the returned command unchanged after approval. Each command uses a single-use local preview valid for ten minutes. Changes invalidate the checksum. After an uncertain result, check orders, fills or settings before previewing again and obtaining fresh approval. New order legs without a client ID receive one in the preview. Each ID is sent at most once across direct and raw orders for the same profile. A reused ID stops the entire batch before submission. A modify or cancel references an existing ID without consuming another placement ID. Reconcile an uncertain send before deciding on any replacement.
 
 The gateway enforces campaign rules. Inspect all batch statuses separately and check `status.errorCode` for settings. `accepted-unconfirmed` and an empty readback leave the outcome unresolved. For settings, verify the resulting account configuration.
 

@@ -6,7 +6,6 @@ import os
 from pathlib import Path
 import secrets
 import shlex
-import signal
 import sys
 import time
 
@@ -47,13 +46,8 @@ class Run:
         if retry:
             need(entry and not entry_pending(self.v, self.i["phase"]), "uncertain-write-observe-only")
             need(self.v.load(name)["actionSHA256"] == marker["actionSHA256"], "retry-action-mismatch")
-        n = now()
-        previous = [self.v.load(p.name)["nonce"] for p in self.v.path.glob("sent-*.json")]
-        if previous and n <= max(previous):
-            time.sleep(0.002)
-            n = now()
-        need(not previous or n > max(previous), "nonce-clock-regressed")
-        env = envelope(signer, action, n)
+        n = self.v.reserve_nonce(signer.address, now())
+        env = envelope(signer, action, n, end=getattr(self.w, "end", None))
         # A wallet prompt may span a stage change. Do not record a send until
         # the operation is still authorized for this exact round.
         if renewal_check is not None:
@@ -456,15 +450,9 @@ def participate(a, wire):
         if a.command == "join":
             need(Run(None, wire, {}).phase() == a.phase, "phase-changed-stop")
     old_mask = os.umask(0o077)
-    previous = signal.signal(
-        signal.SIGALRM, lambda *_: (_ for _ in ()).throw(Rejected("operation-deadline"))
-    )
-    signal.setitimer(signal.ITIMER_REAL, 120)
     try:
         return local_operation(a, wire)
     finally:
-        signal.setitimer(signal.ITIMER_REAL, 0)
-        signal.signal(signal.SIGALRM, previous)
         os.umask(old_mask)
 
 

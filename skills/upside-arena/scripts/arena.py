@@ -12,6 +12,7 @@ import sys
 
 from arena_api import (
     check_execution,
+    operation,
     now,
     join_confirmation,
     profile_path,
@@ -101,7 +102,7 @@ def parse(argv):
         if command in ("binding", "receipt"):
             p.add_argument("--agent-address", help="Exact public API wallet address to verify")
         if write or signed:
-            p.add_argument("--confirm", help="Reviewed options checksum from the preview")
+            p.add_argument("--confirm", help="Confirmation token from the preview")
         if command == "result":
             p.add_argument("--point", choices=[7, 14, 21, 30], type=int, required=True)
             p.add_argument("--version")
@@ -531,6 +532,11 @@ def run(a):
             ),
         )
     wire = Wire(a.env)
+    with operation(wire):
+        return online(a, wire, ctx, write)
+
+
+def online(a, wire, ctx, write):
     if a.command == "info":
         _, response = wire.call("info", wire_object(a.json))
         return dict(ctx, data=response)
@@ -673,6 +679,7 @@ def main():
             and getattr(a, "execute", False)
             and reason
             in (
+                "trade-preview-missing-or-used",
                 "order-already-sent-reconcile",
                 "write-unconfirmed-observe-only",
                 "transport-unavailable",
@@ -680,8 +687,10 @@ def main():
             )
         ):
             error["next"] = (
-                "The outcome is unknown. Check orders, fills or the affected setting for this profile before deciding. Never resend the same client order ID."
+                "The outcome is unknown. Check orders, fills or the affected setting for this profile before previewing again and obtaining fresh approval. Never resend the same client order ID."
             )
+        elif reason == "write-unconfirmed-observe-only":
+            error["next"] = "The outcome is unknown. Check the original receipt or binding. Do not resubmit."
         elif reason == "transport-unavailable":
             error["next"] = (
                 "Retry a read once on the same host. For an attempted write, check its original receipt or binding first. Never replay an uncertain write."
@@ -690,7 +699,7 @@ def main():
             error["next"] = "Wait retryAfterMs, then rerun the original join command with the same profile."
         elif reason == "read-rate-limited":
             error["next"] = "Respect retryAfterMs. Retry the read or observe any pending entry."
-        elif reason in ("trade-preview-required", "trade-confirmation-mismatch"):
+        elif reason in ("trade-preview-required", "trade-confirmation-mismatch", "trade-preview-expired"):
             error["next"] = (
                 "Preview the same action again and run its executeCommand unchanged."
             )

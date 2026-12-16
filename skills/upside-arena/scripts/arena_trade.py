@@ -7,7 +7,6 @@ import re
 import secrets
 import shlex
 import sys
-import time
 
 from arena_api import (
     CAMPAIGN, SYNC_ACTIONS, GatewayError, Rejected, canonical, check_agent_action,
@@ -58,15 +57,21 @@ def contract(data, wanted):
 
 def raw(text, scale, unit, reason):
     """Exact decimal to wire integer. Never rounds."""
+    need(len(text) <= 40, reason)
     try:
         value = Decimal(text)
     except InvalidOperation:
         raise Rejected(reason) from None
-    need(value.is_finite() and value > 0 and len(text) <= 40, reason)
-    scaled = value.scaleb(scale)
-    need(scaled == scaled.to_integral_value() and scaled <= protocol.I64_MAX, reason)
-    need(int(scaled) % int(unit) == 0, reason)
-    return int(scaled)
+    need(value.is_finite() and value > 0, reason)
+    # Decimal arithmetic uses the active precision. Shift the exact coefficient
+    # instead, bounding the exponent before constructing any power of ten.
+    _, digits, exponent = value.as_tuple()
+    power = exponent + scale
+    need(1 <= len(digits) + power <= 19, reason)
+    coefficient = int("".join(map(str, digits)))
+    result, remainder = divmod(coefficient * 10 ** max(power, 0), 10 ** max(-power, 0))
+    need(not remainder and 0 < result <= protocol.I64_MAX and result % int(unit) == 0, reason)
+    return result
 
 
 def shown(value, scale):
@@ -389,6 +394,33 @@ def outcome(code, body, kind):
     return dict(result, state=state, status=item)
 
 
+PREVIEW_MS = 600_000
+
+
+def issue_preview(vault, digest):
+    with vault.lock():
+        issued = now()
+        for path in vault.path.glob("preview-*.json"):
+            if re.fullmatch(r"preview-[0-9a-f]{32}[.]json", path.name):
+                if issued - vault.load(path.name)["issuedMs"] >= PREVIEW_MS:
+                    path.unlink()
+        token = secrets.token_hex(16)
+        vault.save(f"preview-{token}.json", {"digest": digest, "issuedMs": issued})
+        return token
+
+
+def consume_preview(vault, token, digest):
+    """Under the profile lock, durably consume before unlocking or signing."""
+    need(re.fullmatch("[0-9a-f]{32}", token), "trade-confirmation-mismatch")
+    name = f"preview-{token}.json"
+    need(vault.has(name), "trade-preview-missing-or-used")
+    record = vault.load(name)
+    need(record["digest"] == digest, "trade-confirmation-mismatch")
+    need(0 <= now() - record["issuedMs"] < PREVIEW_MS, "trade-preview-expired")
+    (vault.path / name).unlink()
+    vault.sync_directory()
+
+
 def trade(a, wire):
     """Preview without --execute. Submit only the exact action that was previewed."""
     vault, owner, agent = profile(a)
@@ -418,9 +450,9 @@ def trade(a, wire):
     for option in ("passphrase_file", "wallet_command"):
         if getattr(a, option):
             args += ["--" + option.replace("_", "-"), getattr(a, option)]
-    token = hashlib.sha256(
+    checksum = hashlib.sha256(
         canonical([CAMPAIGN, a.env, a.name, str(vault.path.resolve()), owner, agent, a.command, action, args[3:]])
-    ).hexdigest()[:20]
+    ).hexdigest()
     summary = dict(
         mainAddress=owner,
         agentAddress=agent,
@@ -430,26 +462,22 @@ def trade(a, wire):
     if pair:
         summary.update(contract=pair["name"], contractId=pair["contractId"])
     if not a.execute:
+        token = issue_preview(vault, checksum)
         return dict(
             summary,
             writes=0,
             prompt=f"Dev · {a.name} · agent {agent[:6]}…{agent[-4:]}\n{text}?\n1. Submit   2. Cancel",
             executeCommand=shlex.join(args + ["--execute", "--confirm", token]),
         )
-    need(a.confirm == token, "trade-confirmation-mismatch")
     with vault.lock():
+        consume_preview(vault, a.confirm, checksum)
         # Check the entire batch under the same lock as direct orders, before signing.
         need(not any(vault.has(m) for m in markers), "order-already-sent-reconcile")
         from arena_wallet import envelope
 
         signer = agent_signer(a, vault, agent)
-        nonce = now()
-        previous = [vault.load(p.name)["nonce"] for p in vault.path.glob("sent-*.json")]
-        if previous and nonce <= max(previous):
-            time.sleep(0.002)
-            nonce = now()
-        need(not previous or nonce > max(previous), "nonce-clock-regressed")
-        request = envelope(signer, action, nonce, delegated=True)
+        nonce = vault.reserve_nonce(signer.address, now())
+        request = envelope(signer, action, nonce, delegated=True, end=getattr(wire, "end", None))
         if action["type"] in SYNC_ACTIONS:
             request["sync"] = True
         # A wallet prompt can outlive the delegation.
@@ -465,6 +493,8 @@ def trade(a, wire):
                 exc.args = (reason,)
             raise
     result = dict(summary, nonce=nonce, **outcome(code, body, action["type"]))
+    if result["state"] in ("unknown", "accepted-unconfirmed"):
+        result["next"] = "Check orders, fills or the affected setting before previewing again. Do not replay."
     if a.command == "order":
         try:
             page = wire.query(

@@ -62,6 +62,29 @@ class Vault:
         # Only the locked enrollment path can transition an entry marker.
         if replace_entry:
             need(name in ("sent-entry-formal.json", "sent-entry-test.json"), "invalid-entry-marker")
+        self._save(name, value, replace_entry)
+
+    def reserve_nonce(self, address, timestamp):
+        """Caller holds the profile lock through signing and submission."""
+        name = "nonce-" + protocol._address(address) + ".json"
+        if self.has(name):
+            previous = self.load(name)["nonce"]
+        else:
+            # Older profiles have only send markers. Start above all of them.
+            previous = max((self.load(p.name)["nonce"] for p in self.path.glob("sent-*.json")), default=0)
+        need(type(previous) is int and 0 <= previous < protocol.I64_MAX, "invalid-nonce-watermark")
+        nonce = max(timestamp, previous + 1)
+        self._save(name, {"nonce": nonce}, True)
+        return nonce
+
+    def sync_directory(self):
+        fd = os.open(self.path, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+    def _save(self, name, value, replace):
         temp = self.path / (".new-" + secrets.token_hex(8))
         fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
         try:
@@ -69,15 +92,11 @@ class Vault:
                 f.write(canonical(value))
                 f.flush()
                 os.fsync(f.fileno())
-            if replace_entry:
+            if replace:
                 os.replace(temp, self.path / name)
             else:
                 os.link(temp, self.path / name, follow_symlinks=False)
-            d = os.open(self.path, os.O_RDONLY)
-            try:
-                os.fsync(d)
-            finally:
-                os.close(d)
+            self.sync_directory()
         finally:
             temp.unlink(missing_ok=True)
 
@@ -190,7 +209,7 @@ class Signer:
         self.command = command
         self.env = env
 
-    def sign(self, typed, digest, action=None):
+    def sign(self, typed, digest, action=None, *, end=None):
         from eth_keys import keys
 
         if self.key:
@@ -208,30 +227,47 @@ class Signer:
                 }
             )
             # Adapter argv contains no secrets; cap output and reap its entire process group.
+            end = min(end if end is not None else float("inf"), time.monotonic() + 30)
+            need(end > time.monotonic(), "wallet-signing-timeout")
             p = subprocess.Popen(
                 [self.command],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
                 start_new_session=True,
+                bufsize=0,
             )
             output = bytearray()
-            end = time.monotonic() + 30
             try:
-                p.stdin.write(request)
-                p.stdin.close()
+                os.set_blocking(p.stdin.fileno(), False)
+                pending = memoryview(request)
                 with selectors.DefaultSelector() as sel:
+                    sel.register(p.stdin, selectors.EVENT_WRITE)
                     sel.register(p.stdout, selectors.EVENT_READ)
-                    while True:
+                    while sel.get_map():
                         left = end - time.monotonic()
                         need(left > 0, "wallet-signing-timeout")
-                        need(sel.select(left), "wallet-signing-timeout")
-                        chunk = os.read(p.stdout.fileno(), 4097 - len(output))
-                        if not chunk:
-                            break
-                        output.extend(chunk)
-                        need(len(output) <= 4096, "wallet-output-too-large")
-                need(p.wait(timeout=max(0.001, end - time.monotonic())) == 0, "wallet-signing-failed")
+                        events = sel.select(left)
+                        need(events, "wallet-signing-timeout")
+                        for key, _ in events:
+                            if key.fileobj is p.stdin:
+                                try:
+                                    pending = pending[os.write(key.fd, pending):]
+                                except BlockingIOError:
+                                    continue
+                                if not pending:
+                                    sel.unregister(p.stdin)
+                                    p.stdin.close()
+                            else:
+                                chunk = os.read(key.fd, 4097 - len(output))
+                                if not chunk:
+                                    sel.unregister(p.stdout)
+                                output.extend(chunk)
+                                need(len(output) <= 4096, "wallet-output-too-large")
+                status = p.wait(timeout=max(0, end - time.monotonic()))
+                need(status == 0, "wallet-signing-failed")
+            except subprocess.TimeoutExpired:
+                raise Rejected("wallet-signing-timeout") from None
             finally:
                 try:
                     os.killpg(p.pid, signal.SIGKILL)
@@ -253,7 +289,7 @@ class Signer:
         return {"r": f"0x{s.r:064x}", "s": f"0x{s.s:064x}", "v": s.v + 27}
 
 
-def envelope(signer, action, nonce, *, delegated=False):
+def envelope(signer, action, nonce, *, delegated=False, end=None):
     from eth_utils import keccak
 
     domain = {"name": "Exchange", "version": "1", "chainId": CHAIN, "verifyingContract": "0x" + "0" * 40}
@@ -336,5 +372,5 @@ def envelope(signer, action, nonce, *, delegated=False):
     return {
         "action": action,
         "nonce": nonce,
-        "signature": signer.sign(typed, keccak(b"\x19\x01" + dh + sh), action),
+        "signature": signer.sign(typed, keccak(b"\x19\x01" + dh + sh), action, end=end),
     }
