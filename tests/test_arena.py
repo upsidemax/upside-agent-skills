@@ -4,8 +4,10 @@ import json
 import os
 from pathlib import Path
 import shlex
+import signal
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -129,13 +131,20 @@ class FakeGateway:
         sig = env["signature"]
         key = keys.Signature(vrs=(sig["v"] - 27, int(sig["r"], 16), int(sig["s"], 16)))
         digest = eip712_digest(act.copy(), env["nonce"], 9767)
-        signer = self.agent if kind in arena_api.TRADES else (self.owner or act["address"])
+        owner_flow = kind in {
+            "registerAccount", "approveAgent", "arenaTestFunds", "arenaRegister", "arenaSettings",
+            "enrollUserToMarketDeployer",
+        }
+        signer = (self.owner or act["address"]) if owner_flow else self.agent
         assert key.recover_public_key_from_msg_hash(digest).to_address() == signer
         self.writes.append(kind)
         self.sent.append(env)
         data = {}
+        if kind == "order" and len(act["orders"]) > 1:
+            assert env["sync"] is True
+            return 200, dict(response=dict(data=dict(statuses=["success", {"errorCode": 11002}])))
         if kind == "order":
-            assert env["sync"] is True and act["grouping"] == "na" and len(act["orders"]) == 1
+            assert env["sync"] is True and act["grouping"] == "na"
             leg = act["orders"][0]
             self.book[leg["c"]] = dict(
                 id=str(900 + len(self.writes)),
@@ -143,7 +152,7 @@ class FakeGateway:
                 contractId=leg["a"],
                 marketDeployerId=1,
                 orderSide="B" if leg["b"] else "S",
-                timeInForce=leg["t"]["limit"]["tif"],
+                timeInForce=leg["t"].get("limit", {}).get("tif", "Ioc"),
                 price=leg["p"],
                 size=leg["s"],
                 reduceOnly=leg["r"],
@@ -190,6 +199,8 @@ class FakeGateway:
                 raise TimeoutError()
         elif kind == "arenaSettings":
             data = dict(settingsId=act["settingsId"], state="applied", chatLines=act["chatLines"])
+        elif not owner_flow:
+            data = dict(statuses=["success"]) if "sync" in env else dict(errorCode=0)
         else:
             raise AssertionError(kind)
         return 200, dict(status="ok", response=dict(type=kind, data=data))
@@ -200,6 +211,9 @@ class ArenaTests(unittest.TestCase):
         self.gateway = FakeGateway()
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
+        home = patch.dict(os.environ, HOME=self.temp.name)
+        home.start()
+        self.addCleanup(home.stop)
         self.state = Path(self.temp.name) / "private"
         self.name = "Renée's Agent"
         for mock in (
@@ -294,7 +308,7 @@ class ArenaTests(unittest.TestCase):
             ):
                 response = connection.return_value.getresponse.return_value
                 response.status = 403
-                response.read.return_value = body
+                response.read1.side_effect = [body, b""]
                 self.assertEqual(arena.main(), 1)
                 data = json.loads(output.call_args.args[0])
                 self.assertEqual(data["reason"], "read-access-denied")
@@ -823,13 +837,235 @@ class ArenaTests(unittest.TestCase):
             for key in ("p", "s", "c"):
                 self.assertRegex(order[key], r"^[1-9][0-9]*$")
         self.assertEqual(requests["cancelByCloid"]["cancels"][0]["cloid"], ids[0])
-        # Owner-signed entry writes and agent-signed trades stay on separate lists.
-        for op in ("order", "cancel", "cancelByCloid"):
-            self.assertNotIn(op, arena_api.WRITES)
-            self.assertIn(op, arena_api.TRADES)
+        # The owner entry signer cannot be used for a trading action.
+        for action in (requests["order"], requests["cancelByCloid"], {"type": "modify"}):
+            with self.assertRaisesRegex(arena.Rejected, "unsigned-operation"):
+                arena_join.envelope(None, action, 1)
 
     def trade(self, command, *extra):
         return arena.run(self.args(command, *extra))["data"]
+
+    def test_trade_preview_expiry_forgery_and_locked_consumption(self):
+        with patch.dict(os.environ, HOME=self.temp.name):
+            self.run_prepared(self.prepare_agent())
+            g = self.gateway
+            before = list(g.writes)
+            args = ("action", "--json", '{"type":"cancelAll","a":3}')
+            start = arena_api.now()
+            with patch("arena_trade.now", return_value=start):
+                first = self.trade(*args)
+            argv = shlex.split(first["executeCommand"])[2:]
+            with self.assertRaisesRegex(arena.Rejected, "trade-preview-missing-or-used"):
+                arena.run(arena.parse(argv[:-1] + ["0" * 32]))
+            with patch("arena_trade.now", return_value=start + 600_000):
+                with self.assertRaisesRegex(arena.Rejected, "trade-preview-expired"):
+                    self.run_prepared(first)
+                self.trade(*args)
+            self.assertFalse((self.state / f"preview-{argv[-1]}.json").exists())
+            fresh = self.trade(*args)
+            self.assertNotEqual(first["executeCommand"], fresh["executeCommand"])
+            self.assertEqual(g.writes, before)
+            submit = g.call
+
+            def overlap(route, env):
+                with self.assertRaisesRegex(arena.Rejected, "another-operation-running"):
+                    self.run_prepared(fresh)
+                return submit(route, env)
+
+            with patch.object(g, "call", side_effect=overlap):
+                self.run_prepared(fresh)
+            with self.assertRaisesRegex(arena.Rejected, "trade-preview-missing-or-used"):
+                self.run_prepared(fresh)
+            self.assertEqual(g.writes, before + ["cancelAll"])
+
+    def test_nonce_survives_reopen_same_millisecond_clock_rollback_and_lost_reply(self):
+        with patch.dict(os.environ, HOME=self.temp.name):
+            g = self.gateway
+            self.run_prepared(self.prepare_agent())
+            root = arena_api.profile_root("dev") / f".nonces-{arena_api.CHAIN}"
+            owner_file = root / g.owner / "watermark.json"
+            agent_file = root / g.agent / "watermark.json"
+            owner_nonce = g.sent[-1]["nonce"]
+            self.assertEqual(json.loads(owner_file.read_text())["nonce"], owner_nonce)
+            start = owner_nonce + 2000
+            cancel = ("action", "--json", '{"type":"cancelAll","a":3}')
+            with patch("arena_trade.now", return_value=start):
+                self.run_prepared(self.trade(*cancel))
+                self.run_prepared(self.trade("modify", "--contract", "3", "--oid", "73", "--price", "100"))
+                self.assertEqual([e["nonce"] for e in g.sent[-2:]], [start, start + 1])
+            with patch("arena_trade.now", return_value=start - 5000):
+                preview = self.trade(*cancel)
+                with patch.object(g, "call", side_effect=TimeoutError) as submit:
+                    with self.assertRaises(TimeoutError):
+                        self.run_prepared(preview)
+                    self.assertEqual(submit.call_args.args[1]["nonce"], start + 2)
+                    with self.assertRaisesRegex(arena.Rejected, "trade-preview-missing-or-used"):
+                        self.run_prepared(preview)
+                    submit.assert_called_once()
+                self.assertEqual(json.loads(agent_file.read_text())["nonce"], start + 2)
+                self.run_prepared(self.trade("cancel", "--contract", "3", "--cloid", "777"))
+                self.assertEqual(g.sent[-1]["nonce"], start + 3)
+                self.assertEqual(json.loads(owner_file.read_text())["nonce"], owner_nonce)
+
+    def test_shared_nonce_migrates_each_profile_and_serializes_the_same_signer(self):
+        vault = arena_join.Vault
+        first = vault(arena_api.profile_root("dev") / arena_api.profile_id("A"))
+        second = vault(self.state)
+        for profile in (first, second):
+            profile.scope("dev")
+        first.save(f"nonce-{OWNER}.json", {"nonce": 999})
+        first.save("sent-entry-test.json", {"nonce": 998})
+        second.save(f"nonce-{OWNER}.json", {"nonce": 995})
+        second.save("sent-order-27.json", {"nonce": 1000})
+
+        def reserve(profile, stamp):
+            with profile.lock():
+                return profile.reserve_nonce(OWNER, stamp)
+
+        self.assertEqual(reserve(first, 900), 1000)
+        self.assertEqual(reserve(second, 900), 1001)
+        self.assertEqual(reserve(first, 1002), 1002)
+        self.assertEqual(reserve(second, 1002), 1003)
+        self.assertEqual(reserve(vault(first.path), 500), 1004)
+        shared = vault(arena_api.profile_root("dev") / f".nonces-{arena_api.CHAIN}" / OWNER)
+        with shared.lock(), self.assertRaisesRegex(arena.Rejected, "another-operation-running"):
+            reserve(second, 500)
+        self.assertEqual(reserve(second, 500), 1005)
+        self.assertFalse((second.path / "watermark.json").exists())
+
+    def interrupt_unlink(self, target, action):
+        original = Path.unlink
+        wire = arena_api.Wire("dev")
+        fired = []
+
+        def slow(path, *args, **kwargs):
+            if not fired and target(path):
+                fired.append(path)
+                # Arm only once the intended cleanup step has been reached.
+                signal.setitimer(signal.ITIMER_REAL, 0.03)
+                time.sleep(0.08)
+            return original(path, *args, **kwargs)
+
+        with patch.object(Path, "unlink", slow), self.assertRaisesRegex(arena.Rejected, "operation-deadline"):
+            with arena_api.operation(wire):
+                action()
+        self.assertEqual(len(fired), 1)
+        self.assertFalse(fired[0].exists())
+        self.assertNotIn(signal.SIGALRM, signal.pthread_sigmask(signal.SIG_BLOCK, set()))
+
+    def test_publication_preserves_no_overwrite_and_single_link_checks(self):
+        vault = arena_join.Vault(self.state)
+        vault.save("first.json", {"value": 1})
+        with self.assertRaises(FileExistsError):
+            vault.save("first.json", {"value": 2})
+        self.assertEqual(vault.load("first.json"), {"value": 1})
+        os.link(self.state / "first.json", self.state / "second.json")
+        with self.assertRaisesRegex(arena.Rejected, "unsafe-local-file"):
+            vault.load("first.json")
+
+    def test_expired_after_request_preparation_cannot_send(self):
+        wire = arena_api.Wire("dev")
+        encode = arena_api.canonical
+
+        def expire(body):
+            wire.end = time.monotonic() - 1
+            return encode(body)
+
+        with patch("arena_api.http.client.HTTPSConnection") as connect, patch(
+            "arena_api.canonical", side_effect=expire
+        ), self.assertRaisesRegex(arena.Rejected, "operation-deadline"):
+            wire.call("exchange", {"action": {"type": "cancelAll", "a": 1}})
+        connect.return_value.request.assert_not_called()
+        self.assertFalse(wire.submitted)
+
+    def test_alarm_during_intent_publication_allows_enrollment_recovery(self):
+        intent = self.state / "intent-test.json"
+        self.interrupt_unlink(lambda path: path.name.startswith(".new-") and intent.exists(), self.join)
+        self.assertFalse(self.gateway.writes)
+        self.assertEqual(intent.stat().st_nlink, 1)
+        saved = arena_join.Vault(self.state).load(intent.name)
+        self.assertEqual(self.join()["originalIdMatch"], "matched")
+        self.assertEqual(self.gateway.sent[-1]["action"]["requestId"], saved["businessId"])
+        self.assertEqual(self.gateway.writes.count("arenaTestFunds"), 1)
+
+    def test_alarm_during_preview_publication_and_consumption(self):
+        self.run_prepared(self.prepare_agent())
+        before = list(self.gateway.writes)
+
+        def preview():
+            return self.trade("action", "--json", '{"type":"cancelAll","a":3}')
+
+        self.interrupt_unlink(lambda path: path.name.startswith(".new-"), preview)
+        record, = self.state.glob("preview-*.json")
+        self.assertEqual(record.stat().st_nlink, 1)
+        self.assertIn("issuedMs", arena_join.Vault(self.state).load(record.name))
+        fresh = preview()
+        self.interrupt_unlink(lambda path: path.name.startswith("preview-"), lambda: self.run_prepared(fresh))
+        with self.assertRaisesRegex(arena.Rejected, "trade-preview-missing-or-used"):
+            self.run_prepared(fresh)
+        self.assertEqual(self.gateway.writes, before)
+        self.assertEqual(self.run_prepared(preview())["state"], "cancelled")
+
+    def test_no_decimal_rounding_or_underflow_on_order_or_modify(self):
+        with patch.dict(os.environ, HOME=self.temp.name):
+            self.run_prepared(self.prepare_agent())
+            for field, value in [
+                ("price", "100.00000000000000000000000000001"),
+                ("size", "0.0199999999999999999999999999999"),
+                ("size", "1e-1000050"),
+            ]:
+                for command, flags in [("order", ("--side", "buy")), ("modify", ("--oid", "73"))]:
+                    with self.subTest(command=command, value=value), self.assertRaisesRegex(
+                        arena.Rejected, "invalid-" + field + "-step"
+                    ):
+                        self.trade(command, "--contract", "3", *flags, "--price",
+                                   value if field == "price" else "100", "--size",
+                                   value if field == "size" else "0.02")
+
+    def test_absolute_deadline_interrupts_streaming_response_without_replay(self):
+        with patch("arena_api.http.client.HTTPSConnection") as connect, patch("arena_api.ssl.create_default_context"):
+            conn = connect.return_value
+            response = conn.getresponse.return_value
+            response.status = 200
+
+            def drip(_):
+                time.sleep(0.025)
+                return b" "
+
+            response.read1.side_effect = drip
+            wire = arena_api.Wire("dev")
+            start = time.monotonic()
+            wire.end = start + 0.15
+            with self.assertRaisesRegex(arena.Rejected, "write-unconfirmed-observe-only"):
+                wire.call("exchange", {"action": {"type": "cancelAll", "a": 1}})
+            self.assertLess(time.monotonic() - start, 1)
+            self.assertGreater(response.read1.call_count, 1)
+            conn.request.assert_called_once()
+            conn.close.assert_called_once()
+
+    def test_deadline_covers_headers_and_socket_timeout_after_submission(self):
+        with patch("arena_api.http.client.HTTPSConnection") as connect, patch("arena_api.ssl.create_default_context"):
+            conn = connect.return_value
+            conn.getresponse.side_effect = lambda: time.sleep(2)
+            wire = arena_api.Wire("dev")
+            wire.end = time.monotonic() + 0.1
+            with self.assertRaisesRegex(arena.Rejected, "operation-deadline"):
+                wire.call("info", {"type": "configs"})
+            conn.getresponse.side_effect = TimeoutError
+            wire = arena_api.Wire("dev")
+            with self.assertRaisesRegex(arena.Rejected, "write-unconfirmed-observe-only"):
+                wire.call("exchange", {"action": {"type": "cancelAll", "a": 1}})
+            self.assertEqual(conn.request.call_count, 2)
+
+    def test_wallet_not_reading_stdin_is_stopped_at_operation_deadline(self):
+        adapter = Path(self.temp.name) / "adapter"
+        adapter.write_text("#!/bin/sh\nexec sleep 5\n")
+        adapter.chmod(0o700)
+        signer = arena_join.Signer(address=OWNER, command=str(adapter), env="dev")
+        start = time.monotonic()
+        with self.assertRaisesRegex(arena.Rejected, "wallet-signing-timeout"):
+            signer.sign({}, bytes(32), {"data": "x" * 1048576}, end=start + 0.2)
+        self.assertLess(time.monotonic() - start, 1.5)
 
     def test_default_profile_agent_places_reads_and_cancels_an_order(self):
         g = self.gateway
@@ -859,7 +1095,7 @@ class ArenaTests(unittest.TestCase):
             self.assertEqual(g.writes, before + ["order"])
             self.assertNotIn("sync", g.sent[-1]["action"])
             # The same client order ID is never sent twice.
-            with self.assertRaisesRegex(arena.Rejected, "order-already-sent-reconcile"):
+            with self.assertRaisesRegex(arena.Rejected, "trade-preview-missing-or-used"):
                 self.run_prepared(preview)
             self.assertEqual(g.writes.count("order"), 1)
             listed = self.trade("orders")
@@ -872,7 +1108,10 @@ class ArenaTests(unittest.TestCase):
             self.assertEqual(g.writes.count("cancelByCloid"), 0)
             self.assertEqual(self.run_prepared(cancel)["state"], "cancelled")
             self.assertEqual(self.trade("orders")["count"], 0)
-            self.assertEqual(self.run_prepared(cancel)["state"], "rejected")
+            with self.assertRaisesRegex(arena.Rejected, "trade-preview-missing-or-used"):
+                self.run_prepared(cancel)
+            retry = self.trade("cancel", "--contract", "AAA-USDC", "--cloid", leg["c"])
+            self.assertEqual(self.run_prepared(retry)["state"], "rejected")
             for change, reason in [
                 (("--price", "100.3"), "invalid-price-step"),
                 (("--size", "0.015"), "invalid-size-step"),
@@ -904,7 +1143,7 @@ class ArenaTests(unittest.TestCase):
             with patch.object(g, "call", side_effect=TimeoutError) as send:
                 with self.assertRaises(TimeoutError):
                     self.run_prepared(preview)
-                with self.assertRaisesRegex(arena.Rejected, "order-already-sent-reconcile"):
+                with self.assertRaisesRegex(arena.Rejected, "trade-preview-missing-or-used"):
                     self.run_prepared(preview)
                 send.assert_called_once()
             refused = arena_api.GatewayError(400, dict(code="BAD_ORDER", requestId="req-9"), "exchange")
@@ -920,8 +1159,158 @@ class ArenaTests(unittest.TestCase):
                 pending = self.run_prepared(self.trade("order", *limit))
                 self.assertEqual((pending["state"], pending["http"]), ("accepted-unconfirmed", 202))
                 self.assertNotIn("status", pending)
+                self.assertIn("before previewing again", pending["next"])
         self.assertFalse(g.book)
         self.assertNotIn("order", g.writes)
+
+    def test_modify_by_id_or_cloid_and_bounded_market(self):
+        with patch.dict(os.environ, HOME=self.temp.name):
+            self.run_prepared(self.prepare_agent())
+            for ref, fields, expected in [
+                (("--oid", "73"), ("--price", "100.5"), dict(oid=73, p="1005")),
+                (("--cloid", "74"), ("--size", "0.02"), dict(cloid="74", s="200")),
+                (("--order-id", "75"), ("--size", "0.03", "--price", "101"), dict(oid=75, p="1010", s="300")),
+            ]:
+                preview = self.trade("modify", "--contract", "AAA", *ref, *fields)
+                self.assertEqual(preview["action"], dict(type="modify", a=3, **expected))
+                self.assertEqual(self.run_prepared(preview)["state"], "success")
+                self.assertIs(self.gateway.sent[-1]["sync"], True)
+                with self.assertRaisesRegex(arena.Rejected, "trade-preview-missing-or-used"):
+                    self.run_prepared(preview)
+            preview = self.trade("modify", "--contract", "AAA", *ref, *fields)
+            argv = shlex.split(preview["executeCommand"])[2:]
+            with self.assertRaisesRegex(arena.Rejected, "trade-confirmation-mismatch"):
+                arena.run(arena.parse(argv + ["--price", "200"]))
+            with self.assertRaisesRegex(arena.Rejected, "modify-price-or-size-required"):
+                self.trade("modify", "--contract", "3", "--cloid", "1")
+            with self.assertRaisesRegex(arena.Rejected, "one-order-reference-required"):
+                self.trade("modify", "--contract", "3", "--cloid", "1", "--oid", "2", "--size", "1")
+            with self.assertRaisesRegex(arena.Rejected, "invalid-price-step"):
+                self.trade("modify", "--contract", "3", "--oid", "2", "--price", "100.3")
+            args = ("--contract", "3", "--price", "100", "--size", "0.02", "--side", "buy")
+            for flags, mode in [(("--market",), {"market": {}}), (("--tif", "fok"), {"limit": {"tif": "Fok"}})]:
+                placed = self.run_prepared(self.trade("order", *args, *flags))
+                leg = placed["action"]["orders"][0]
+                self.assertEqual((leg["p"], leg["t"]), ("1000", mode))
+
+    def test_raw_agent_action_confirmation_and_signer(self):
+        with patch.dict(os.environ, HOME=self.temp.name):
+            self.run_prepared(self.prepare_agent())
+            g = self.gateway
+            before = list(g.writes)
+            preview = self.trade("action", "--json", '{"type":"cancelAll","a":3}')
+            argv = shlex.split(preview["executeCommand"])[2:]
+            with self.assertRaisesRegex(arena.Rejected, "trade-confirmation-mismatch"):
+                arena.run(arena.parse(argv + ["--json", '{"type":"cancelAll","a":4}']))
+            with patch("arena_wallet.Vault.decrypt", return_value={"owner": "unused"}):
+                with self.assertRaisesRegex(arena.Rejected, "saved-agent-key-required"):
+                    self.run_prepared(preview)
+            self.assertEqual(g.writes, before)
+            preview = self.trade("action", "--json", '{"type":"cancelAll","a":3}')
+            self.assertEqual(self.run_prepared(preview)["state"], "cancelled")
+            self.assertIs(g.sent[-1]["sync"], True)
+            # Trading cancel-order and Advanced api-index / tpsl examples.
+            for action in [
+                dict(type="cancelAll", contracts=[1, 2]),
+                dict(type="tpSl", a=1, positionSide=0, isPositionTpsl=True,
+                     tpPrice="90000", tpLimitPrice="90000", tpOrderType=1, tpTriggerType=0,
+                     slPrice="80000", slLimitPrice="80000", slOrderType=1, slTriggerType=0),
+                dict(type="cancelTpSl", a=1, positionSide=0),
+                dict(type="cancelConditional", oid=734796988633055604),
+                dict(type="updateLeverage", a=1, leverage=20),
+                dict(type="updateIsolatedMargin", asset=1, isBuy=True, ntli=5000),
+                dict(type="updateMarginMode", asset=1, isCross=False, isHedge=False),
+                dict(type="setMarginShareType", marginShareType=1),
+                dict(type="updateSlippageSetting", marketDeployerId=1, marketSlippageBps=500),
+            ]:
+                preview = self.trade("action", "--json", json.dumps(action))
+                self.assertIn(arena_api.canonical(action).decode(), preview["prompt"])
+                self.assertEqual(preview["action"], action)
+                self.run_prepared(preview)
+                self.assertEqual(g.sent[-1]["action"], action)
+                self.assertEqual(g.sent[-1].get("sync"), True if action["type"] == "cancelAll" else None)
+            for kind in ("withdraw", "usdSend", "transferMasterToSub", "approveAgent", "arenaRegister"):
+                with self.assertRaises(arena.Rejected):
+                    self.trade("action", "--json", json.dumps({"type": kind}))
+            with self.assertRaises(arena_protocol.ProofError):
+                self.trade("action", "--json", '{"type":"order","type":"cancelAll"}')
+            with self.assertRaises(arena.Rejected):
+                self.trade("action", "--json", '{"type":"modify","nonce":1}')
+
+    def test_open_transport_still_pins_dev_and_routes(self):
+        with patch("arena.Wire", arena_api.Wire), patch("arena_api.http.client.HTTPSConnection") as connect:
+            conn = connect.return_value
+            reply = conn.getresponse.return_value
+            reply.status = 200
+            reply.read1.side_effect = [b'{"type":"futureView","data":{"n":1}}', b""] * 5
+            response = arena.run(arena.parse(["info", "--json", '{"type":"futureView","asset":"3"}']))
+            self.assertEqual(response["data"]["data"], {"n": 1})
+            self.assertEqual(connect.call_args.args[0], "dev.upsidemax.xyz")
+            self.assertEqual(conn.request.call_args.args[:2], ("POST", "/info"))
+            wire = arena_api.Wire("dev")
+            for kind in ("modify", "cancelAll", "updateLeverage", "futureAgentAction"):
+                wire.call("exchange", {"action": {"type": kind}})
+                self.assertEqual(conn.request.call_args.args[:2], ("POST", "/exchange"))
+            reply.status = 202
+            reply.read1.side_effect = [b'{"status":"accepted"}', b""]
+            self.assertEqual(wire.call("exchange", {"action": {"type": "futureAgentAction"}})[0], 202)
+            with self.assertRaisesRegex(arena.Rejected, "route-not-allowed"):
+                wire.call("https://other.invalid", {"type": "futureView"})
+            wire = arena_api.Wire("dev")
+            wire.end = 0
+            with self.assertRaisesRegex(arena.Rejected, "operation-deadline"):
+                wire.call("info", {"type": "futureView"})
+            self.assertEqual(connect.call_count, 6)
+
+    def test_agent_expiry_during_raw_signing_stops_submission(self):
+        import arena_wallet
+
+        with patch.dict(os.environ, HOME=self.temp.name):
+            self.run_prepared(self.prepare_agent())
+            preview = self.trade("action", "--json", '{"type":"updateLeverage","a":3,"leverage":2}')
+            before = list(self.gateway.writes)
+            sign = arena_wallet.envelope
+
+            def expire(*args, **kwargs):
+                signed = sign(*args, **kwargs)
+                self.gateway.expiry = 1
+                return signed
+
+            with patch("arena_wallet.envelope", side_effect=expire):
+                with self.assertRaisesRegex(arena.Rejected, "agent-expired-review-required"):
+                    self.run_prepared(preview)
+            self.assertEqual(self.gateway.writes, before)
+
+    def test_raw_batch_shares_order_markers(self):
+        with patch.dict(os.environ, HOME=self.temp.name):
+            self.run_prepared(self.prepare_agent())
+            leg = dict(a=3, b=True, p="1000", s="200", r=False, t={"market": {}}, c="777")
+            stop = dict(a=1, b=False, s="10", r=True, p="79000", c="778",
+                        t={"trigger": dict(triggerPx="80000", isMarket=True, tpsl="sl")})
+            batch = dict(type="order", grouping="na", orders=[leg, stop])
+            preview = self.trade("action", "--json", json.dumps(batch))
+            self.assertIn(arena_api.canonical(batch).decode(), preview["prompt"])
+            edited = json.loads(json.dumps(batch))
+            edited["orders"][1]["t"]["trigger"]["triggerPx"] = "81000"
+            argv = shlex.split(preview["executeCommand"])[2:]
+            with self.assertRaisesRegex(arena.Rejected, "trade-confirmation-mismatch"):
+                arena.run(arena.parse(argv + ["--json", json.dumps(edited)]))
+            result = self.run_prepared(preview)
+            for i, expected in enumerate(batch["orders"]):
+                self.assertEqual(preview["action"]["orders"][i], expected)
+                self.assertEqual(self.gateway.sent[-1]["action"]["orders"][i], expected)
+            self.assertEqual(result["statuses"], ["success", {"errorCode": 11002}])
+            with self.assertRaisesRegex(arena.Rejected, "trade-preview-missing-or-used"):
+                self.run_prepared(preview)
+            for cloid in ("777", "778"):
+                direct = self.trade("order", "--contract", "3", "--price", "100", "--size", "0.02",
+                                    "--side", "buy", "--cloid", cloid)
+                with self.assertRaisesRegex(arena.Rejected, "order-already-sent-reconcile"):
+                    self.run_prepared(direct)
+            batch["orders"][1]["c"] = "777"
+            with self.assertRaisesRegex(arena.Rejected, "duplicate-client-order-id"):
+                self.trade("action", "--json", json.dumps(batch))
+            self.assertEqual(self.gateway.writes.count("order"), 1)
 
     def test_book_uses_displayed_units(self):
         levels = [[dict(px="1000", sz="200", n=1)], [dict(px="1005", sz="100", n=1)]]
@@ -967,8 +1356,9 @@ class ArenaTests(unittest.TestCase):
             "`si`",
         ):
             self.assertIn(field, orders)
-        for action in ("modify", "cancelAll", "withdraw", "usdSend"):
-            with self.assertRaisesRegex(arena.Rejected, "operation-not-allowed"):
+        # This launcher does not provide main-wallet fund actions.
+        for action in ("withdraw", "usdSend", "transferBetweenDeployers"):
+            with self.assertRaisesRegex(arena.Rejected, "main-wallet-funds-not-supported"):
                 arena_api.Wire("dev").call("exchange", {"action": {"type": action}})
 
     def test_read_limit_is_distinct_from_unavailable(self):
@@ -1103,7 +1493,7 @@ class ArenaTests(unittest.TestCase):
         with patch.object(arena_api.Wire, "call", return_value=(200, dict(campaignId="other"))):
             with self.assertRaisesRegex(arena.Rejected, "campaign-mismatch"):
                 arena_api.Wire("dev").query("arenaPhase", campaignId="arena-s1")
-        with self.assertRaisesRegex(arena.Rejected, "operation-not-allowed"):
+        with self.assertRaisesRegex(arena.Rejected, "main-wallet-funds-not-supported"):
             arena_api.Wire("dev").call("exchange", {"action": {"type": "withdraw"}})
         with patch.object(
             self.gateway,
@@ -1159,8 +1549,8 @@ class ArenaTests(unittest.TestCase):
     def test_phase_change_while_signing_stops_next_write(self):
         sign = arena_join.envelope
 
-        def change_phase(signer, action, nonce):
-            result = sign(signer, action, nonce)
+        def change_phase(signer, action, nonce, **kwargs):
+            result = sign(signer, action, nonce, **kwargs)
             if action["type"] == "approveAgent":
                 self.gateway.stage = "formal"
             return result

@@ -2,6 +2,8 @@
 
 from contextlib import contextmanager
 import fcntl
+import hashlib
+from itertools import chain
 import json
 import os
 from pathlib import Path
@@ -16,7 +18,7 @@ import time
 # Observation never imports a signing dependency or unlocks the vault.
 import arena_protocol as protocol
 
-from arena_api import CAMPAIGN, CHAIN, ENVIRONMENTS, TRADES, Rejected, canonical, need
+from arena_api import CAMPAIGN, CHAIN, ENVIRONMENTS, Rejected, canonical, check_agent_action, need, profile_root
 
 
 def private_read(path, limit=65536):
@@ -38,11 +40,21 @@ def private_read(path, limit=65536):
         return data
 
 
+@contextmanager
+def local_publication():
+    """Defer the CLI alarm only while committing or removing a local file."""
+    previous = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM})
+    try:
+        yield
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, previous)
+
+
 class Vault:
     def __init__(self, path, *, create=True):
         self.path = Path(path).expanduser()
         if create and not self.path.exists():
-            self.path.mkdir(mode=0o700, parents=True)
+            self.path.mkdir(mode=0o700, parents=True, exist_ok=True)
         s = self.path.lstat()
         need(
             stat.S_ISDIR(s.st_mode)
@@ -62,6 +74,54 @@ class Vault:
         # Only the locked enrollment path can transition an entry marker.
         if replace_entry:
             need(name in ("sent-entry-formal.json", "sent-entry-test.json"), "invalid-entry-marker")
+        self._save(name, value, replace_entry)
+
+    def reserve_nonce(self, address, timestamp):
+        """Lock order: profile, then local environment/chain/signer."""
+        env = self.load("scope.json")["environment"]
+        self.scope(env, readonly=True)
+        address = protocol._address(address)
+        root = Vault(profile_root(env) / f".nonces-{CHAIN}")
+        shared = Vault(root.path / address)
+        profile = hashlib.sha256(os.fsencode(self.path.resolve())).hexdigest()
+        imported = f"imported-{profile}.json"
+        with shared.lock():
+            migrate = not shared.has(imported)
+            if shared.has("watermark.json"):
+                previous = shared.load("watermark.json")["nonce"]
+            else:
+                need(migrate, "missing-nonce-watermark")
+                previous = 0
+            need(type(previous) is int and 0 <= previous < protocol.I64_MAX, "invalid-nonce-watermark")
+            # Each profile can bring older independent state, even if another
+            # profile already initialized this signer. Legacy sends lack signer IDs.
+            if migrate:
+                legacy = f"nonce-{address}.json"
+                for path in chain(self.path.glob(legacy), self.path.glob("sent-*.json")):
+                    value = self.load(path.name)["nonce"]
+                    need(type(value) is int and 0 <= value < protocol.I64_MAX, "invalid-nonce-watermark")
+                    previous = max(previous, value)
+            nonce = max(timestamp, previous + 1)
+            shared._save("watermark.json", {"nonce": nonce}, True)
+            if migrate:
+                # A deadline between these writes only repeats the max scan.
+                shared.save(imported, {"nonce": nonce})
+            return nonce
+
+    @local_publication()
+    def consume_preview(self, name):
+        (self.path / name).unlink()
+        self.sync_directory()
+
+    def sync_directory(self):
+        fd = os.open(self.path, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+    @local_publication()
+    def _save(self, name, value, replace):
         temp = self.path / (".new-" + secrets.token_hex(8))
         fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
         try:
@@ -69,17 +129,13 @@ class Vault:
                 f.write(canonical(value))
                 f.flush()
                 os.fsync(f.fileno())
-            if replace_entry:
+            if replace:
                 os.replace(temp, self.path / name)
             else:
                 os.link(temp, self.path / name, follow_symlinks=False)
-            d = os.open(self.path, os.O_RDONLY)
-            try:
-                os.fsync(d)
-            finally:
-                os.close(d)
         finally:
             temp.unlink(missing_ok=True)
+            self.sync_directory()
 
     @contextmanager
     def lock(self):
@@ -190,7 +246,7 @@ class Signer:
         self.command = command
         self.env = env
 
-    def sign(self, typed, digest, action=None):
+    def sign(self, typed, digest, action=None, *, end=None):
         from eth_keys import keys
 
         if self.key:
@@ -208,30 +264,47 @@ class Signer:
                 }
             )
             # Adapter argv contains no secrets; cap output and reap its entire process group.
+            end = min(end if end is not None else float("inf"), time.monotonic() + 30)
+            need(end > time.monotonic(), "wallet-signing-timeout")
             p = subprocess.Popen(
                 [self.command],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
                 start_new_session=True,
+                bufsize=0,
             )
             output = bytearray()
-            end = time.monotonic() + 30
             try:
-                p.stdin.write(request)
-                p.stdin.close()
+                os.set_blocking(p.stdin.fileno(), False)
+                pending = memoryview(request)
                 with selectors.DefaultSelector() as sel:
+                    sel.register(p.stdin, selectors.EVENT_WRITE)
                     sel.register(p.stdout, selectors.EVENT_READ)
-                    while True:
+                    while sel.get_map():
                         left = end - time.monotonic()
                         need(left > 0, "wallet-signing-timeout")
-                        need(sel.select(left), "wallet-signing-timeout")
-                        chunk = os.read(p.stdout.fileno(), 4097 - len(output))
-                        if not chunk:
-                            break
-                        output.extend(chunk)
-                        need(len(output) <= 4096, "wallet-output-too-large")
-                need(p.wait(timeout=max(0.001, end - time.monotonic())) == 0, "wallet-signing-failed")
+                        events = sel.select(left)
+                        need(events, "wallet-signing-timeout")
+                        for key, _ in events:
+                            if key.fileobj is p.stdin:
+                                try:
+                                    pending = pending[os.write(key.fd, pending):]
+                                except BlockingIOError:
+                                    continue
+                                if not pending:
+                                    sel.unregister(p.stdin)
+                                    p.stdin.close()
+                            else:
+                                chunk = os.read(key.fd, 4097 - len(output))
+                                if not chunk:
+                                    sel.unregister(p.stdout)
+                                output.extend(chunk)
+                                need(len(output) <= 4096, "wallet-output-too-large")
+                status = p.wait(timeout=max(0, end - time.monotonic()))
+                need(status == 0, "wallet-signing-failed")
+            except subprocess.TimeoutExpired:
+                raise Rejected("wallet-signing-timeout") from None
             finally:
                 try:
                     os.killpg(p.pid, signal.SIGKILL)
@@ -253,7 +326,7 @@ class Signer:
         return {"r": f"0x{s.r:064x}", "s": f"0x{s.s:064x}", "v": s.v + 27}
 
 
-def envelope(signer, action, nonce):
+def envelope(signer, action, nonce, *, delegated=False, end=None):
     from eth_utils import keccak
 
     domain = {"name": "Exchange", "version": "1", "chainId": CHAIN, "verifyingContract": "0x" + "0" * 40}
@@ -273,6 +346,8 @@ def envelope(signer, action, nonce):
         + protocol._word(CHAIN)
         + bytes(32)
     )
+    if delegated:
+        check_agent_action(action)
     kind = action["type"]
     if kind == "registerAccount":
         fields = [
@@ -317,7 +392,7 @@ def envelope(signer, action, nonce):
     else:
         need(
             kind in {"enrollUserToMarketDeployer", "arenaRegister", "arenaTestFunds", "arenaSettings"}
-            or kind in TRADES,
+            or delegated,
             "unsigned-operation",
         )
         primary = "Agent"
@@ -334,5 +409,5 @@ def envelope(signer, action, nonce):
     return {
         "action": action,
         "nonce": nonce,
-        "signature": signer.sign(typed, keccak(b"\x19\x01" + dh + sh), action),
+        "signature": signer.sign(typed, keccak(b"\x19\x01" + dh + sh), action, end=end),
     }
