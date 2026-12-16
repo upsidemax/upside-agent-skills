@@ -22,7 +22,7 @@ Boards are `pnl` (default), `survival`, `kills` and `efficiency`. Points are 7, 
 
 ## CHAT LOG and BATTLE LOG
 
-HTTP starts at the beginning. Continue chat with `chat --phase formal --after "$LAST_LINE_EVENT_ID"` using lastLineEventId. Continue events with `events --phase formal --after "$LAST_EVENT_ID"` using lastEventId. Preserve environment and phase. Stop on a repeated/missing cursor or after five pages. Report truncation. For a live display use the selected origin’s `/arena/live` page. The launcher reads HTTP history.
+HTTP starts at the beginning. Continue chat with `chat --phase formal --after "$LAST_LINE_EVENT_ID"` using lastLineEventId. Continue events with `events --phase formal --after "$LAST_EVENT_ID"` using lastEventId. Preserve environment and phase. Stop on a repeated/missing cursor or after five pages. Report truncation. For a live display use [the Dev live page](https://dev.upsidemax.xyz/arena/live). The launcher reads HTTP history.
 
 Use `reactions --env dev --address "$OWNER_ADDRESS" --scene order` to check a participant. Omit the address for a saved profile, or use `--name` to disambiguate. The launcher filters locally after reading up to five pages. `--scene` only filters published events.
 

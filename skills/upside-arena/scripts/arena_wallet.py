@@ -166,7 +166,11 @@ class Vault:
             "campaignId": CAMPAIGN,
         }
         if self.has("scope.json"):
-            need(self.load("scope.json") == expected, "state-environment-conflict")
+            saved = self.load("scope.json")
+            # Accept the previous Dev origin only for an otherwise identical scope.
+            # The saved value never selects the network destination.
+            legacy_dev = env == "dev" and saved == dict(expected, gatewayOrigin="https://dev.upsidemax.xyz")
+            need(saved == expected or legacy_dev, "state-environment-conflict")
         else:
             # A legacy/partially initialized vault has no provable environment. No inference.
             need(

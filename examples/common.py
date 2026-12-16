@@ -30,6 +30,7 @@ import os
 import time
 import secrets
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import requests
 from eth_account import Account
@@ -70,13 +71,22 @@ def _env(key, default=None):
 
 # ── Environment ─────────────────────────────────────────────
 
-# Mainnet by default. For Devnet set UPSIDE_BASE_URL=https://dev.upsidemax.xyz
+# Mainnet by default. For Devnet set UPSIDE_BASE_URL=https://api-dev.upsidemax.xyz
 # (the WebSocket URL and chain id follow it unless set explicitly).
 MAINNET_BASE_URL = "https://upsidemax.xyz"
-DEVNET_BASE_URL = "https://dev.upsidemax.xyz"
+DEVNET_BASE_URL = "https://api-dev.upsidemax.xyz"
 
-BASE_URL = _env("UPSIDE_BASE_URL", MAINNET_BASE_URL).rstrip("/")
-WS_URL = _env("UPSIDE_WS_URL", "wss://" + BASE_URL.split("://", 1)[-1] + "/ws")
+
+def api_url(url):
+    """Route legacy Devnet settings to the API without changing custom hosts."""
+    parts = urlsplit(url)
+    if parts.netloc.lower().removesuffix(":443") in ("dev.upsidemax.xyz", "api-dev.upsidemax.xyz"):
+        return parts._replace(netloc="api-dev.upsidemax.xyz").geturl()
+    return url
+
+
+BASE_URL = api_url(_env("UPSIDE_BASE_URL", MAINNET_BASE_URL).rstrip("/"))
+WS_URL = api_url(_env("UPSIDE_WS_URL", "wss://" + BASE_URL.split("://", 1)[-1] + "/ws"))
 CHAIN_ID = int(_env("UPSIDE_CHAIN_ID") or chain_id_for(BASE_URL))
 
 # Invitation code for registerAccount (required on Mainnet). Request one from the
@@ -143,7 +153,7 @@ def _post(path, json_body, base=None, timeout=15, retries=3):
     """POST with a small retry on transient network errors (connection resets, SSL
     blips, timeouts). Re-raises the last error
     only if every attempt fails."""
-    url = (base or BASE_URL) + path
+    url = (api_url(base.rstrip("/")) if base else BASE_URL) + path
     last = None
     for attempt in range(retries):
         try:
@@ -212,7 +222,7 @@ def register_account(pk, base=None, invite_code=None, market_deployer_id=None):
     action = {"type": "registerAccount", "address": address}
     if market_deployer_id is not None:
         action["marketDeployerId"] = market_deployer_id
-    if (base or BASE_URL).rstrip("/") == DEVNET_BASE_URL:
+    if api_url((base or BASE_URL).rstrip("/")) == DEVNET_BASE_URL:
         invite_code = None
     elif not invite_code and not INVITE_CODE:
         print("Set UPSIDE_INVITE_CODE for Mainnet registration.")

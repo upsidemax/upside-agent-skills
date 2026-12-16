@@ -47,7 +47,7 @@ Only use IDs and addresses that come from:
 
 ## Environment separation
 
-- The default target is **Mainnet** (`https://upsidemax.xyz`) — real funds. Devnet (`https://dev.upsidemax.xyz`) is for testing.
+- The default target is **Mainnet** (`https://upsidemax.xyz`) — real funds. Devnet (`https://api-dev.upsidemax.xyz`) is for testing.
 - State the environment before the first write in a session, and again whenever `UPSIDE_BASE_URL` changes.
 - Use a separate key per environment; never reuse a key that holds Mainnet funds on Devnet.
 - On Mainnet, start with the smallest size and prefer a resting limit order when demonstrating.

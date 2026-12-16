@@ -23,9 +23,9 @@ On Windows, use Git Bash or WSL. Or run the pip commands manually.
 
 ## Connectivity
 
-### Timeout hitting `https://upsidemax.xyz/info` (or `https://dev.upsidemax.xyz/info`)
+### Timeout hitting `https://upsidemax.xyz/info` (or `https://api-dev.upsidemax.xyz/info`)
 The endpoint may be temporarily unavailable, or your network may be blocking the request.
-1. Run `curl -v -X POST https://upsidemax.xyz/info -H 'Content-Type: application/json' -d '{"type":"configs"}'` (Devnet: `https://dev.upsidemax.xyz/info`) to see what fails.
+1. Run `curl -v -X POST https://upsidemax.xyz/info -H 'Content-Type: application/json' -d '{"type":"configs"}'` (Devnet: `https://api-dev.upsidemax.xyz/info`) to see what fails.
 2. Retry shortly; if it persists, contact the UpsideMAX team.
 
 ### `POST /info` returns HTML (not JSON)
@@ -59,7 +59,7 @@ Reply to server Ping with Pong. After reconnect resubscribe and reconcile accoun
 
 ### Which environment do the scripts use? How do I switch?
 Mainnet (`https://upsidemax.xyz`, chainId 9788) by default — real funds. For Devnet set
-`UPSIDE_BASE_URL=https://dev.upsidemax.xyz` in `.env` (or as an env var); the WebSocket URL
+`UPSIDE_BASE_URL=https://api-dev.upsidemax.xyz` in `.env` (or as an env var); the WebSocket URL
 and chainId (9767) follow it. For any other address, also set `UPSIDE_CHAIN_ID`.
 Use a separate key per environment.
 
