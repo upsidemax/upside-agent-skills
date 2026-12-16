@@ -10,21 +10,37 @@ Run from the repo root with `ARENA="$PWD/skills/upside-arena/scripts/arena.py"`.
 |---|---|---|
 | Read the book and steps | `book --contract BTC-USDC --depth 10` | Displayed bids, asks, markPrice, priceStep, sizeStep and maxOrderSize |
 | Preview a limit order | `order --name Luna --contract BTC-USDC --side buy --price 45000 --size 0.001 --tif alo` | `prompt`, the unsigned `action` and `executeCommand`. Nothing is sent. |
-| Submit it | the returned `executeCommand`, unchanged | `state`, per-order `status` and a `readback` of the live order |
+| Preview a bounded market buy | `order --name Luna --contract BTC-USDC --side buy --market --price 45000 --size 0.001` | IOC with a buy ceiling of 45000 |
+| Modify by exchange ID | `modify --name Luna --contract BTC-USDC --oid 27148175 --price 45100` | Change price only |
+| Modify by client ID | `modify --name Luna --contract BTC-USDC --cloid 10000001 --size 0.002` | Set total size including fills |
+| Preview an agent action | `action --name Luna --json '{"type":"cancelAll","a":1}'` | Show the exact raw action for approval |
+| Read another info type | `info --json '{"type":"marketState","asset":"1"}'` | Unsigned Dev read, returns the wire response under `data` |
+| Submit a preview | the returned `executeCommand`, unchanged | Check `state` and the returned status or batch statuses. Direct orders also attempt a live readback. |
 | List open orders | `orders --name Luna --contract BTC-USDC` | Active orders with raw and displayed price and size |
 | List executions | `fills --name Luna --limit 50` | Recent fills with execId, orderId, fee and realizedPnl |
 | Cancel by client ID | `cancel --name Luna --contract BTC-USDC --cloid 10000001` | Preview, then `executeCommand` returns `cancelled` or `rejected` |
 | Cancel by order ID | `cancel --name Luna --contract BTC-USDC --order-id 27148175` | Same two steps |
 
-`orders` and `fills` also accept `--address "$OWNER_ADDRESS"` for a public read without a saved profile. `--side` is `buy` or `sell`. `--tif` is `gtc` (default), `alo` for post-only or `ioc`. `--reduce-only` marks an order that can only reduce exposure and is exempt from the minimum notional. Add the profile's `--passphrase-file` or `--wallet-command` when it was created with one.
+The [general order guide](../../upside-trading/references/place-order.md) defines the wire format. Use the Arena launcher on Dev for every signature. `orders` and `fills` also accept `--address "$OWNER_ADDRESS"` for a public read. Use the profile's `--passphrase-file` or `--wallet-command` when applicable.
 
-Each preview picks a fresh client order ID and a checksum over the exact action. Execution refuses any changed argument with `trade-confirmation-mismatch`. One client order ID is sent at most once. A repeat returns `order-already-sent-reconcile`, so read `orders` and `fills` before previewing a replacement. Every submission is synchronous. `state` is `resting`, `filled`, `cancelled` or `rejected` when the gateway returned a per-order result, and `accepted-unconfirmed` when it only acknowledged the request. An empty `readback` does not prove rejection, because a filled or cancelled order leaves the active list. The launcher sends one limit order or one cancellation per command. It has no market, trigger, modify, cancel-all, transfer or withdrawal commands.
+- `order` accepts `--side buy` or `--side sell`, display price and size, and optional `--reduce-only`. Choose `--tif gtc` (default), `alo`, `ioc`, `fok` or `--market`. A market order uses IOC with a required price bound. Confirm the maximum buy or minimum sell price.
+- [Modify](../../upside-trading/references/place-order.md#modify) with exactly one of `--order-id` (alias `--oid`) or `--cloid`. Supply price, size or both in display units. Omitted fields stay unchanged. Check fills first. The new total includes filled quantity. Re-read the order after execution.
+- Use [cancel and cancelAll](../../upside-trading/references/cancel-order.md), [TP/SL and triggers](../../upside-advanced/references/tpsl.md), [leverage](../../upside-trading/references/place-order.md#updateleverage) and the [action index](../../upside-advanced/references/api-index.md#exchange) for raw payloads. `action --json` takes one unsigned agent action, including a batch in a single order action. Supply raw units and check all legs, trigger sources, prices, quantities and fees before approval. Omit envelope fields. The launcher adds the nonce, signature and supported sync flag. It does not provide main-wallet withdrawals, sends or transfers.
 
-The remaining sections describe the gateway API behind these commands and how to reconcile results.
+For example, preview a position stop or a leverage change after verifying the contract and position. Replace the illustrative values before previewing.
+
+```bash
+python3 "$ARENA" action --name Luna --json '{"type":"tpSl","a":1,"positionSide":0,"isPositionTpsl":true,"slPrice":"80000","slLimitPrice":"80000","slOrderType":1,"slTriggerType":0}'
+python3 "$ARENA" action --name Luna --json '{"type":"updateLeverage","a":1,"leverage":3}'
+```
+
+Preview without `--execute`, show the owner the exact action and its display units, then run the returned command unchanged after approval. Changes invalidate the checksum. New order legs without a client ID receive one in the preview. Each ID is sent at most once across direct and raw orders for the same profile. A reused ID stops the entire batch before submission. A modify or cancel references an existing ID without consuming another placement ID. Reconcile an uncertain send before deciding on any replacement.
+
+The gateway enforces campaign rules. Inspect all batch statuses separately and check `status.errorCode` for settings. `accepted-unconfirmed` and an empty readback leave the outcome unresolved. For settings, verify the resulting account configuration.
 
 ## Choose the signer
 
-The main wallet signs `approveAgent` and `arenaRegister`. Formal entry also requires a valid agent. Ordinary `order` and `cancel` actions use the AGENT signing format with either the main wallet or an active API wallet bound to that account. Expiry disables that delegate. Never silently fall back to the main signer. Verify the owner's trading instruction and current campaign rules before acting.
+The main wallet signs `approveAgent` and `arenaRegister`. Trading uses the registered delegated agent only. An expired or missing delegation stops submission. Verify the owner's trading instruction and current campaign rules before acting.
 
 For a profile created by this skill, the launcher is the authorized client. It unlocks the saved agent wallet locally, verifies that the delegation is still bound to the registered main account and signs with that agent. For an expired delegation it stops with `agent-expired-review-required`. Preview [renewal](participation.md#renew-an-expired-agent) and continue after approval. The repository [order](../../../examples/05_place_order.py) and [cancel](../../../examples/06_cancel_order.py) examples use [common.py](../../../examples/common.py) and a separate `USER_PRIVATE_KEY` configuration. They default to Mainnet and cannot unlock Arena profiles. Never export a profile key to run them. A participant who trades with their own client instead must verify `UPSIDE_CHAIN_ID=9767` and `UPSIDE_BASE_URL=https://dev.upsidemax.xyz` there.
 

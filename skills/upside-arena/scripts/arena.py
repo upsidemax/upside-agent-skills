@@ -24,6 +24,7 @@ from arena_api import (
     GatewayError,
     Rejected,
     Wire,
+    wire_object,
     need,
 )
 import arena_protocol as protocol
@@ -50,7 +51,8 @@ ACCOUNT = {"receipt", "hp", "score", "card"}
 PHASED = ACCOUNT | {"board", "roster", "chat", "events"}
 BOARDS = ("pnl", "survival", "kills", "efficiency")
 PHASES = ("test", "formal")
-TRADING = ("book", "orders", "fills", "order", "cancel")
+TRADE_WRITES = ("order", "cancel", "modify", "action")
+TRADING = ("book", "orders", "fills", *TRADE_WRITES)
 
 
 def parse(argv):
@@ -58,6 +60,7 @@ def parse(argv):
     commands = parser.add_subparsers(dest="command", required=True)
     for command in [
         *VIEWS,
+        "info",
         "binding",
         "renew",
         "identity",
@@ -71,7 +74,7 @@ def parse(argv):
     ]:
         p = commands.add_parser(command, allow_abbrev=False)
         write = command in ("join", "settings")
-        signed = command in ("renew", "order", "cancel")
+        signed = command in ("renew", *TRADE_WRITES)
         p.add_argument("--env", choices=list(ENVIRONMENTS), default="dev", help="Arena runs on Dev.")
         if command in ACCOUNT | {"binding", "identity", "join", "prepare", "reactions", "orders", "fills"}:
             p.add_argument(
@@ -109,27 +112,33 @@ def parse(argv):
         if command in ("join", "settings", "observe", "prepare", "reactions", "renew", *TRADING[1:]):
             p.add_argument("--name", required=command not in ("prepare", "reactions", "orders", "fills"))
             p.add_argument("--state-dir")
-        if command in TRADING:
+        if command in TRADING and command != "action":
             p.add_argument(
                 "--contract",
-                required=command in ("book", "order", "cancel"),
+                required=command in ("book", "order", "cancel", "modify"),
                 help="Pair name such as BTC-USDC, its base symbol or its contract ID",
             )
         if command == "book":
             p.add_argument("--depth", type=int, choices=range(1, 21), default=5, metavar="1-20")
         if command == "fills":
             p.add_argument("--limit", type=int, choices=range(1, 101), default=50, metavar="1-100")
+        if command in ("action", "info"):
+            p.add_argument("--json", required=True, help="Unsigned wire JSON object for this command")
+        if command in ("order", "modify"):
+            p.add_argument("--price", required=command == "order", help="Displayed price or market price bound")
+            p.add_argument("--size", required=command == "order", help="Displayed total quantity including fills")
         if command == "order":
             p.add_argument("--side", choices=["buy", "sell"], required=True)
-            p.add_argument("--price", required=True, help="Displayed limit price, for example 45000.5")
-            p.add_argument("--size", required=True, help="Displayed quantity, for example 0.01")
-            p.add_argument("--tif", choices=["gtc", "ioc", "alo"], default="gtc")
+            mode = p.add_mutually_exclusive_group()
+            mode.add_argument("--tif", choices=["gtc", "ioc", "alo", "fok"])
+            mode.add_argument("--market", action="store_true", help="IOC with --price as the execution bound")
             p.add_argument("--reduce-only", action="store_true")
-        if command in ("order", "cancel"):
-            p.add_argument("--cloid", help="Client order ID from the preview")
+        if command in TRADE_WRITES:
             p.add_argument("--wallet-command", help="Absolute path of the approved wallet adapter")
-        if command == "cancel":
-            p.add_argument("--order-id", help="Exchange order ID, instead of --cloid")
+        if command in ("order", "cancel", "modify"):
+            p.add_argument("--cloid", help="Client order ID")
+        if command in ("cancel", "modify"):
+            p.add_argument("--order-id", "--oid", help="Exchange order ID, instead of --cloid")
         if write or command == "prepare":
             p.add_argument("--chat-lines", action=argparse.BooleanOptionalAction, required=write)
         if write or signed:
@@ -153,7 +162,11 @@ def parse(argv):
         )
     if a.command in ("binding", "receipt") and a.agent_address:
         a.agent_address = protocol._address(a.agent_address)
-    if a.command in ("order", "cancel"):
+    if a.command == "order":
+        a.tif = a.tif or "gtc"
+    if a.command == "modify":
+        need(a.price is not None or a.size is not None, "modify-price-or-size-required")
+    if a.command in ("order", "cancel", "modify"):
         order_id = getattr(a, "order_id", None)
         need(a.command == "order" or (a.cloid is None) != (order_id is None), "one-order-reference-required")
         for value in (a.cloid, order_id):
@@ -162,8 +175,9 @@ def parse(argv):
                 or (re.fullmatch("[1-9][0-9]{0,18}", value) and int(value) <= protocol.I64_MAX),
                 "invalid-order-reference",
             )
+    if a.command in TRADE_WRITES:
         need(not a.wallet_command or Path(a.wallet_command).is_absolute(), "absolute-adapter-required")
-    if a.command in ("settings", "renew", "order", "cancel") and a.passphrase_file:
+    if a.command in ("settings", "renew", *TRADE_WRITES) and a.passphrase_file:
         a.passphrase_file = str(Path(a.passphrase_file).expanduser().absolute())
     if getattr(a, "name", None) is not None:
         need(
@@ -517,6 +531,9 @@ def run(a):
             ),
         )
     wire = Wire(a.env)
+    if a.command == "info":
+        _, response = wire.call("info", wire_object(a.json))
+        return dict(ctx, data=response)
     if a.command == "binding":
         return dict(ctx, data=binding(wire.query, a.address, a.agent_address))
     if a.command == "observe":
@@ -543,17 +560,10 @@ def run(a):
     if a.command in TRADING:
         import arena_trade
 
-        if a.command in ("order", "cancel"):
-            # Results are published after the campaign. Only cancellations remain useful.
-            need(
-                a.command == "cancel"
-                or (phase.get("stage") in PHASES and phase.get("view", {}).get("dataState") == "ready"),
-                "inactive-phase",
-            )
-            if a.execute:
-                need(a.confirm, "trade-preview-required")
-                need(os.name == "posix", "posix-required")
-                ensure_dependencies()
+        if a.command in TRADE_WRITES and a.execute:
+            need(a.confirm, "trade-preview-required")
+            need(os.name == "posix", "posix-required")
+            ensure_dependencies()
         return dict(ctx, data=arena_trade.run(a, wire))
     if write:
         need(a.phase == phase.get("stage"), "phase-changed-stop")
@@ -583,8 +593,8 @@ def access_denied(a, exc):
         details["requestId"] = request_id
     if a.command in ("phase", "prepare") or (a.command in ("join", "settings") and exc.initial_read):
         note = "This check submitted no entry."
-    elif a.command in ("order", "cancel") and exc.route == "exchange":
-        note = "Read orders and fills when access returns. Do not resubmit."
+    elif a.command in TRADE_WRITES and exc.route == "exchange":
+        note = "Check orders, fills or the affected setting when access returns. Do not resubmit."
     elif a.command in ("join", "settings", "observe") or exc.route == "exchange":
         note = "Check the original receipt when access returns. Do not resubmit."
     else:
@@ -659,7 +669,7 @@ def main():
             error["next"] = "Preview renew again and obtain approval of the exact duration and address."
         elif (
             a
-            and a.command in ("order", "cancel")
+            and a.command in TRADE_WRITES
             and getattr(a, "execute", False)
             and reason
             in (
@@ -670,7 +680,7 @@ def main():
             )
         ):
             error["next"] = (
-                "The outcome is unknown. Read orders and fills for this profile before deciding. Never resend the same client order ID."
+                "The outcome is unknown. Check orders, fills or the affected setting for this profile before deciding. Never resend the same client order ID."
             )
         elif reason == "transport-unavailable":
             error["next"] = (
@@ -682,7 +692,7 @@ def main():
             error["next"] = "Respect retryAfterMs. Retry the read or observe any pending entry."
         elif reason in ("trade-preview-required", "trade-confirmation-mismatch"):
             error["next"] = (
-                "Preview the same order or cancellation again and run its executeCommand unchanged."
+                "Preview the same action again and run its executeCommand unchanged."
             )
         elif reason in ("trade-rejected", "trade-rate-limited"):
             error["next"] = (

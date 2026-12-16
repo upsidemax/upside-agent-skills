@@ -9,12 +9,15 @@ import shlex
 import sys
 import time
 
-from arena_api import CAMPAIGN, GatewayError, Rejected, canonical, need, now, profile_path
+from arena_api import (
+    CAMPAIGN, SYNC_ACTIONS, GatewayError, Rejected, canonical, check_agent_action,
+    need, now, profile_path, wire_object,
+)
 import arena_protocol as protocol
 from arena_binding import binding, owner_id
 
-TIFS = {"gtc": "Gtc", "ioc": "Ioc", "alo": "Alo"}
-TIF_LABELS = {"gtc": "good till cancelled", "ioc": "immediate or cancel", "alo": "post-only"}
+TIFS = {"fok": "Fok", "gtc": "Gtc", "ioc": "Ioc", "alo": "Alo"}
+TIF_LABELS = {"fok": "fill or kill", "gtc": "good till cancelled", "ioc": "immediate or cancel", "alo": "post-only"}
 # These replies establish that the gateway did not take the request.
 DEFINITE = {400: "trade-rejected", 401: "trade-rejected", 422: "trade-rejected", 429: "trade-rate-limited"}
 
@@ -96,6 +99,7 @@ def profile(a):
         ),
         "saved-intent-mismatch",
     )
+    need(owner != agent, "distinct-agent-required")
     return vault, owner, agent
 
 
@@ -242,8 +246,42 @@ def fills(a, wire):
     )
 
 
+def new_cloid():
+    return str(secrets.randbelow(1 << 62) + 1)
+
+
+def raw_action(a):
+    action = wire_object(a.json)
+    check_agent_action(action)
+    if action["type"] == "order":
+        legs = action.get("orders")
+        need(isinstance(legs, list) and legs and all(isinstance(leg, dict) for leg in legs), "invalid-orders")
+        for leg in legs:
+            if "c" not in leg:
+                need(not a.execute, "trade-preview-required")
+                leg["c"] = new_cloid()
+    return action
+
+
+def order_markers(action):
+    if action["type"] != "order":
+        return []
+    ids = [leg["c"] for leg in action["orders"]]
+    for value in ids:
+        need(
+            isinstance(value, str) and re.fullmatch("[1-9][0-9]{0,18}", value)
+            and int(value) <= protocol.I64_MAX,
+            "invalid-order-reference",
+        )
+    need(len(set(ids)) == len(ids), "duplicate-client-order-id")
+    return [f"sent-order-{value}.json" for value in ids]
+
+
 def build(a, wire, account):
     """Return the unsigned action and its one-line description."""
+    if a.command == "action":
+        action = raw_action(a)
+        return None, None, action, "Submit raw action " + canonical(action).decode()
     data = catalog(wire)
     pair = contract(data, a.contract)
     if a.command == "cancel":
@@ -255,10 +293,29 @@ def build(a, wire, account):
             target = "client order " + a.cloid
         return data, pair, action, f"Cancel {target} on {pair['name']}"
     need(pair["marketDeployerId"] in protocol._markets(wire.query, account), "market-not-enrolled")
-    price = raw(a.price, pair["priceScale"], pair["tickSize"], "invalid-price-step")
-    size = raw(a.size, pair["qtyScale"], pair["stepSize"], "invalid-size-step")
-    if pair.get("maxOrderSize") is not None:
-        need(size <= protocol._uint(pair["maxOrderSize"], protocol.I64_MAX), "size-above-market-limit")
+    price = size = None
+    if a.price is not None:
+        price = raw(a.price, pair["priceScale"], pair["tickSize"], "invalid-price-step")
+    if a.size is not None:
+        size = raw(a.size, pair["qtyScale"], pair["stepSize"], "invalid-size-step")
+        if pair.get("maxOrderSize") is not None:
+            need(size <= protocol._uint(pair["maxOrderSize"], protocol.I64_MAX), "size-above-market-limit")
+    if a.command == "modify":
+        action = {"type": "modify", "a": pair["contractId"]}
+        if a.order_id:
+            action["oid"] = int(a.order_id)
+            target = "order " + a.order_id
+        else:
+            action["cloid"] = a.cloid
+            target = "client order " + a.cloid
+        changes = []
+        if price is not None:
+            action["p"] = str(price)
+            changes.append("price " + shown(price, pair["priceScale"]))
+        if size is not None:
+            action["s"] = str(size)
+            changes.append("total size " + shown(size, pair["qtyScale"]))
+        return data, pair, action, f"Modify {target} on {pair['name']} to " + ", ".join(changes)
     minimum = protocol._uint(data.get("minNotionalValue", "0"), protocol.I64_MAX)
     notional = price * size * int(pair["notionalScaleMultiplier"])
     # Only a reducing order may fall below the exchange minimum.
@@ -272,15 +329,18 @@ def build(a, wire, account):
                 "p": str(price),
                 "s": str(size),
                 "r": a.reduce_only,
-                "t": {"limit": {"tif": TIFS[a.tif]}},
+                "t": {"market": {}} if a.market else {"limit": {"tif": TIFS[a.tif]}},
                 "c": a.cloid,
             }
         ],
         "grouping": "na",
     }
+    mode = TIF_LABELS[a.tif]
+    if a.market:
+        mode = "market IOC, buy ceiling" if a.side == "buy" else "market IOC, sell floor"
     text = (
         f"{a.side.capitalize()} {shown(size, pair['qtyScale'])} {pair['name']} at "
-        f"{shown(price, pair['priceScale'])} ({TIF_LABELS[a.tif]}{', reduce-only' if a.reduce_only else ''})"
+        f"{shown(price, pair['priceScale'])} ({mode}{', reduce-only' if a.reduce_only else ''})"
     )
     return data, pair, action, text
 
@@ -293,23 +353,32 @@ def agent_signer(a, vault, agent):
     from arena_join import vault_password
 
     need(vault.has("vault.json"), "saved-signer-required")
-    signer = Signer(vault.decrypt(vault_password(a, vault))["agent"])
+    secret = vault.decrypt(vault_password(a, vault)).get("agent")
+    need(secret, "saved-agent-key-required")
+    signer = Signer(secret)
     need(signer.address == agent, "saved-key-binding")
     return signer
 
 
-def outcome(code, body):
+def outcome(code, body, kind):
     response = body.get("response", {}) if isinstance(body, dict) else {}
     data = response.get("data", response) if isinstance(response, dict) else {}
     statuses = data.get("statuses") if isinstance(data, dict) else None
     result = dict(http=code, requestId=body.get("requestId") if isinstance(body, dict) else None)
+    if code == 200 and isinstance(data, dict):
+        if data.get("errorCode") not in (None, 0, "0") or data.get("error"):
+            return dict(result, state="rejected", status=data)
+        if isinstance(statuses, list) and len(statuses) > 1:
+            return dict(result, state="batch", statuses=statuses)
+        if not statuses and data:
+            result["status"] = data
     if code != 200 or not isinstance(statuses, list) or len(statuses) != 1:
         # Acceptance alone proves neither a resting order, a fill nor a cancellation.
         return dict(result, state="accepted-unconfirmed")
     item = statuses[0]
     if item == "success":
-        state = "cancelled"
-    elif isinstance(item, dict) and ("error" in item or "errorCode" in item):
+        state = "cancelled" if kind.startswith("cancel") else "success"
+    elif isinstance(item, dict) and (item.get("error") or item.get("errorCode") not in (None, 0, "0")):
         state = "rejected"
     elif isinstance(item, dict) and "filled" in item:
         state = "filled"
@@ -326,30 +395,40 @@ def trade(a, wire):
     account, expiry = authority(wire, owner, agent)
     if a.command == "order" and a.cloid is None:
         need(not a.execute, "trade-preview-required")
-        a.cloid = str(secrets.randbelow(1 << 62) + 1)
+        a.cloid = new_cloid()
     data, pair, action, text = build(a, wire, account)
     args = [sys.executable, str(Path(__file__).with_name("arena.py").resolve()), a.command]
-    args += ["--env", a.env, "--name=" + a.name, "--contract", str(pair["contractId"])]
-    if a.command == "order":
-        args += ["--side", a.side, "--price", a.price, "--size", a.size, "--tif", a.tif]
-        args += ["--reduce-only"] if a.reduce_only else []
-    args += ["--order-id", a.order_id] if getattr(a, "order_id", None) else ["--cloid", a.cloid]
+    markers = order_markers(action)
+    args += ["--env", a.env, "--name=" + a.name]
+    if a.command == "action":
+        args += ["--json", canonical(action).decode()]
+    else:
+        args += ["--contract", str(pair["contractId"])]
+        if a.command == "order":
+            args += ["--side", a.side]
+            args += ["--market"] if a.market else ["--tif", a.tif]
+            args += ["--reduce-only"] if a.reduce_only else []
+        if a.command in ("order", "modify"):
+            for field in ("price", "size"):
+                if getattr(a, field) is not None:
+                    args += ["--" + field, getattr(a, field)]
+        args += ["--order-id", a.order_id] if getattr(a, "order_id", None) else ["--cloid", a.cloid]
     if a.state_dir:
         args += ["--state-dir", str(vault.path.resolve())]
     for option in ("passphrase_file", "wallet_command"):
         if getattr(a, option):
             args += ["--" + option.replace("_", "-"), getattr(a, option)]
     token = hashlib.sha256(
-        canonical([CAMPAIGN, a.env, a.name, str(vault.path.resolve()), owner, agent, action, args[3:]])
+        canonical([CAMPAIGN, a.env, a.name, str(vault.path.resolve()), owner, agent, a.command, action, args[3:]])
     ).hexdigest()[:20]
     summary = dict(
         mainAddress=owner,
         agentAddress=agent,
         agentValidUntilMs=expiry,
-        contract=pair["name"],
-        contractId=pair["contractId"],
         action=action,
     )
+    if pair:
+        summary.update(contract=pair["name"], contractId=pair["contractId"])
     if not a.execute:
         return dict(
             summary,
@@ -359,9 +438,8 @@ def trade(a, wire):
         )
     need(a.confirm == token, "trade-confirmation-mismatch")
     with vault.lock():
-        marker = f"sent-order-{a.cloid}.json" if a.command == "order" else None
-        # One client order ID is submitted at most once. Reconcile instead of resending.
-        need(not marker or not vault.has(marker), "order-already-sent-reconcile")
+        # Check the entire batch under the same lock as direct orders, before signing.
+        need(not any(vault.has(m) for m in markers), "order-already-sent-reconcile")
         from arena_wallet import envelope
 
         signer = agent_signer(a, vault, agent)
@@ -371,11 +449,13 @@ def trade(a, wire):
             time.sleep(0.002)
             nonce = now()
         need(not previous or nonce > max(previous), "nonce-clock-regressed")
-        request = dict(envelope(signer, action, nonce), sync=True)
+        request = envelope(signer, action, nonce, delegated=True)
+        if action["type"] in SYNC_ACTIONS:
+            request["sync"] = True
         # A wallet prompt can outlive the delegation.
         authority(wire, owner, agent)
-        if marker:
-            digest = hashlib.sha256(canonical(action)).hexdigest()
+        digest = hashlib.sha256(canonical(action)).hexdigest()
+        for marker in markers:
             vault.save(marker, {"nonce": nonce, "actionSHA256": digest})
         try:
             code, body = wire.call("exchange", request)
@@ -384,7 +464,7 @@ def trade(a, wire):
             if reason:
                 exc.args = (reason,)
             raise
-    result = dict(summary, nonce=nonce, **outcome(code, body))
+    result = dict(summary, nonce=nonce, **outcome(code, body, action["type"]))
     if a.command == "order":
         try:
             page = wire.query(
@@ -400,4 +480,4 @@ def trade(a, wire):
 
 
 def run(a, wire):
-    return {"book": book, "orders": orders, "fills": fills, "order": trade, "cancel": trade}[a.command](a, wire)
+    return {"book": book, "orders": orders, "fills": fills}.get(a.command, trade)(a, wire)

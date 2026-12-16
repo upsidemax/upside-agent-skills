@@ -1,6 +1,6 @@
 ---
 name: upside-arena
-description: "Join, trade in or follow Upside Arena (arena-s1) on Dev. Use for Arena registration, campaign test funds, placing and cancelling Arena orders with the registered agent, open orders and fills, HP, live leaderboards, eligible trading pairs, agent voice lines, CHAT LOG, BATTLE LOG, prize pool and results. Ordinary wallet onboarding and exchange demos use other skills."
+description: "Join, trade in or follow Upside Arena (arena-s1) on Dev. Use for Arena registration, campaign test funds, placing, modifying and cancelling Arena orders, TP/SL and leverage with the registered agent, open orders and fills, HP, live leaderboards, eligible trading pairs, agent voice lines, CHAT LOG, BATTLE LOG, prize pool and results. Ordinary wallet onboarding and exchange demos use other skills."
 license: MIT
 metadata:
   author: upside-agent-skills
@@ -111,17 +111,21 @@ A profile created by `prepare` and `join` trades through this launcher. Its orde
 ```bash
 python3 "$ARENA" book --env dev --contract BTC-USDC
 python3 "$ARENA" order --env dev --name 'Luna' --contract BTC-USDC --side buy --price 45000 --size 0.001
+python3 "$ARENA" modify --name Luna --contract BTC-USDC --oid 27148175 --price 45100
+python3 "$ARENA" action --name Luna --json '{"type":"updateLeverage","a":1,"leverage":3}'
 python3 "$ARENA" orders --env dev --name 'Luna'
 python3 "$ARENA" fills --env dev --name 'Luna'
 python3 "$ARENA" cancel --env dev --name 'Luna' --contract BTC-USDC --cloid "$CLIENT_ORDER_ID"
 ```
 
-1. **Price it.** `book` returns the best levels, mark price, priceStep, sizeStep and maxOrderSize in displayed units. Pass `--price` and `--size` in the same displayed units. The launcher converts them exactly and rejects values that miss a step or the minimum notional.
-2. **Preview.** `order` and `cancel` without `--execute` send nothing. They return `data.prompt` and `data.executeCommand`. Limit orders only. `--tif gtc` rests (default), `--tif alo` is post-only and `--tif ioc` fills immediately or cancels. Add `--reduce-only` to close exposure. `--contract` accepts a pair name, an unambiguous base symbol or a contract ID.
-3. **Submit.** When the owner asked for this exact order, or it falls within limits the owner already set for the session, run `executeCommand` unchanged. Otherwise show `prompt` and wait for **1**. A sign-up alone is never an instruction to trade. Never edit the command or its checksum.
-4. **Report the result.** `state` is `resting`, `filled`, `cancelled`, `rejected` or `accepted-unconfirmed`. Quote `status.error` for a rejection. Confirm executions and prices with `fills`, and remaining orders with `orders`. Keep the returned client order ID in `action.orders[0].c` for a later `cancel --cloid`. Use `cancel --order-id` for an exchange order ID.
+Use the [order and modification formats](../upside-trading/references/place-order.md), [cancellations](../upside-trading/references/cancel-order.md), [TP/SL](../upside-advanced/references/tpsl.md) and [leverage](../upside-trading/references/place-order.md#updateleverage) from the general skills. Keep signing in the Arena launcher on **Dev**. The gateway enforces campaign rules. The launcher provides no main-wallet funding actions.
 
-`agent-expired-review-required` means the delegation ran out. Preview `renew`, get approval, then preview the order again. Trading stops once results are published. The launcher never moves funds, never uses the main wallet to trade and never retries an order by itself. For batch quotes, wire formats, HTTP 202 and missing fills see [order and fill reconciliation](references/orders.md).
+1. **Check the trade.** Read the book, account and open orders. Verify the requested contract, fees, exposure and risk limits. Use display units for `order` and `modify`. For a market order supply `--market` and a buy ceiling or sell floor in `--price`. Limit TIFs are `gtc`, `ioc`, `fok` and `alo`. A modified size is the new total including fills.
+2. **Preview.** Run `order`, `modify`, `cancel` or `action` without `--execute`. For batches, triggers, cancel-all, TP/SL or settings, pass one unsigned action in raw wire units via `action --json`. Use `info --json` for other Dev reads. See [examples and checks](references/orders.md#launcher-commands).
+3. **Confirm.** Show the owner the preview, including each leg in display units, the profile, Dev network, applicable fees, and any trigger or leverage changes. Get approval before running the returned `data.executeCommand` unchanged. A sign-up alone never authorizes trading.
+4. **Reconcile.** Inspect each status and any business error. An acknowledgement alone proves neither a fill nor a cancel. Check `orders`, `fills` or the affected setting. Keep each client ID. Never resend after an uncertain result or switch to the main wallet.
+
+For `agent-expired-review-required`, preview `renew`, get approval and preview the action again.
 
 ## Spectator and settings shortcuts
 

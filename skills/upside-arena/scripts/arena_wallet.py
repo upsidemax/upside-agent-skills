@@ -16,7 +16,7 @@ import time
 # Observation never imports a signing dependency or unlocks the vault.
 import arena_protocol as protocol
 
-from arena_api import CAMPAIGN, CHAIN, ENVIRONMENTS, TRADES, Rejected, canonical, need
+from arena_api import CAMPAIGN, CHAIN, ENVIRONMENTS, Rejected, canonical, check_agent_action, need
 
 
 def private_read(path, limit=65536):
@@ -253,7 +253,7 @@ class Signer:
         return {"r": f"0x{s.r:064x}", "s": f"0x{s.s:064x}", "v": s.v + 27}
 
 
-def envelope(signer, action, nonce):
+def envelope(signer, action, nonce, *, delegated=False):
     from eth_utils import keccak
 
     domain = {"name": "Exchange", "version": "1", "chainId": CHAIN, "verifyingContract": "0x" + "0" * 40}
@@ -273,6 +273,8 @@ def envelope(signer, action, nonce):
         + protocol._word(CHAIN)
         + bytes(32)
     )
+    if delegated:
+        check_agent_action(action)
     kind = action["type"]
     if kind == "registerAccount":
         fields = [
@@ -317,7 +319,7 @@ def envelope(signer, action, nonce):
     else:
         need(
             kind in {"enrollUserToMarketDeployer", "arenaRegister", "arenaTestFunds", "arenaSettings"}
-            or kind in TRADES,
+            or delegated,
             "unsigned-operation",
         )
         primary = "Agent"

@@ -1,4 +1,4 @@
-"""Bounded transport. Only the Arena origin and explicit operations are accepted."""
+"""Bounded transport. Only Dev /info and /exchange are available."""
 
 import hashlib
 from pathlib import Path
@@ -12,42 +12,58 @@ ENVIRONMENTS = {"dev": "dev.upsidemax.xyz"}
 CHAIN = 9767
 CAMPAIGN = "arena-s1"
 MAX_BYTES = 1_048_576
-READS = {
-    "configs",
-    "arenaPhase",
-    "arenaConfig",
-    "arenaRegistration",
-    "arenaAgentLines",
-    "arenaEvents",
-    "arenaSettlement",
-    "arenaNetwork",
-    "arenaScore",
-    "arenaStatus",
-    "arenaAgentCard",
-    "arenaLeaderboard",
-    "arenaResult",
-    "arenaRoster",
-    "rateLimitStatus",
-    "userAgents",
-    "accountByAddress",
-    "subAccounts",
-    "userMarketDeployers",
-    "userAccount",
-    "l2Book",
-    "userOrders",
-    "userFills",
-    "ordersByCloids",
+# These owner operations use the dedicated entry and wallet flows.
+OWNER_ACTIONS = {
+    "registerAccount", "approveAgent", "revokeAgent", "createSubAccount", "createVaultSubAccount",
+    "approveMmApplication", "rejectMmApplication", "enrollUserToMarketDeployer",
+    "arenaRegister", "arenaTestFunds", "arenaSettings",
 }
-WRITES = {
-    "registerAccount",
-    "approveAgent",
-    "enrollUserToMarketDeployer",
-    "arenaRegister",
-    "arenaTestFunds",
-    "arenaSettings",
-}
-# Signed only by the saved profile's delegated agent, after an approved preview.
-TRADES = {"order", "cancel", "cancelByCloid"}
+# Envelope capability only. Other actions omit sync.
+SYNC_ACTIONS = {"order", "modify", "cancel", "cancelByCloid", "cancelAll"}
+
+
+def wire_object(text):
+    """Parse once, without silently overwriting fields or rounding wire amounts."""
+
+    def invalid_number(_):
+        raise Rejected("invalid-wire-number")
+
+    try:
+        obj = json.loads(
+            text,
+            object_pairs_hook=protocol._no_duplicate_keys,
+            parse_float=invalid_number,
+            parse_constant=invalid_number,
+        )
+    except (json.JSONDecodeError, RecursionError):
+        raise Rejected("invalid-wire-json") from None
+    need(isinstance(obj, dict), "wire-object-required")
+    return obj
+
+
+def check_action(action):
+    need(isinstance(action, dict), "invalid-action")
+    kind = action.get("type")
+    need(isinstance(kind, str) and kind and kind.isprintable() and kind.strip() == kind, "invalid-action")
+    # The launcher has no main-wallet funds flow.
+    need(
+        not kind.startswith(("transfer", "withdraw"))
+        and kind not in {
+            "usdSend", "lockCollateral", "unlockCollateral", "vaultDeposit", "vaultRedeem",
+            "lockIntoShareGroup", "unlockFromShareGroup",
+            "lpDeposit", "lpWithdraw", "lpRefinance", "mmDeposit", "mmWithdraw", "mmTransferToLp",
+        },
+        "main-wallet-funds-not-supported",
+    )
+
+
+def check_agent_action(action):
+    check_action(action)
+    need(
+        action["type"] not in OWNER_ACTIONS
+        and not {"upsideChain", "action", "nonce", "signature", "sync", "privateKey"}.intersection(action),
+        "unsigned-agent-action-required",
+    )
 
 
 def profile_root(env):
@@ -116,8 +132,10 @@ class Wire:
 
     def call(self, route, body):
         need(route in ("info", "exchange"), "route-not-allowed")
-        kind = body.get("type") if route == "info" else body.get("action", {}).get("type")
-        need(kind in (READS if route == "info" else WRITES | TRADES), "operation-not-allowed")
+        if route == "exchange":
+            check_action(body.get("action"))
+        else:
+            need(isinstance(body.get("type"), str) and body["type"], "invalid-info-type")
         left = self.end - time.monotonic()
         need(left > 0, "operation-deadline")
         conn = http.client.HTTPSConnection(
@@ -140,7 +158,9 @@ class Wire:
             except ValueError:
                 row = {}
             # An asynchronous trade is acknowledged with HTTP 202 and no per-order result.
-            accepted = r.status == 200 or (r.status == 202 and kind in TRADES)
+            accepted = r.status == 200 or (
+                r.status == 202 and route == "exchange" and body["action"]["type"] not in OWNER_ACTIONS
+            )
             if not accepted or not isinstance(row, dict) or not row or row.get("status") == "error":
                 raise GatewayError(r.status, row, route)
             return r.status, row
