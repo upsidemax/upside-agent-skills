@@ -42,6 +42,8 @@ The gateway enforces campaign rules. Inspect all batch statuses separately and c
 
 ## Choose the signer
 
+Arena profiles under the same local user share nonce allocation per environment, chain and signer, including custom state directories. Coordinate nonce use separately with any other device or external client using that signer.
+
 The main wallet signs `approveAgent` and `arenaRegister`. Trading uses the registered delegated agent only. An expired or missing delegation stops submission. Verify the owner's trading instruction and current campaign rules before acting.
 
 For a profile created by this skill, the launcher is the authorized client. It unlocks the saved agent wallet locally, verifies that the delegation is still bound to the registered main account and signs with that agent. For an expired delegation it stops with `agent-expired-review-required`. Preview [renewal](participation.md#renew-an-expired-agent) and continue after approval. The repository [order](../../../examples/05_place_order.py) and [cancel](../../../examples/06_cancel_order.py) examples use [common.py](../../../examples/common.py) and a separate `USER_PRIVATE_KEY` configuration. They default to Mainnet and cannot unlock Arena profiles. Never export a profile key to run them. A participant who trades with their own client instead must verify `UPSIDE_CHAIN_ID=9767` and `UPSIDE_BASE_URL=https://dev.upsidemax.xyz` there.

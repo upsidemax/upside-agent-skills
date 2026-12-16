@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import shlex
+import signal
 import sys
 import tempfile
 import time
@@ -210,6 +211,9 @@ class ArenaTests(unittest.TestCase):
         self.gateway = FakeGateway()
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
+        home = patch.dict(os.environ, HOME=self.temp.name)
+        home.start()
+        self.addCleanup(home.stop)
         self.state = Path(self.temp.name) / "private"
         self.name = "Renée's Agent"
         for mock in (
@@ -878,8 +882,9 @@ class ArenaTests(unittest.TestCase):
         with patch.dict(os.environ, HOME=self.temp.name):
             g = self.gateway
             self.run_prepared(self.prepare_agent())
-            owner_file = self.state / f"nonce-{g.owner}.json"
-            agent_file = self.state / f"nonce-{g.agent}.json"
+            root = arena_api.profile_root("dev") / f".nonces-{arena_api.CHAIN}"
+            owner_file = root / g.owner / "watermark.json"
+            agent_file = root / g.agent / "watermark.json"
             owner_nonce = g.sent[-1]["nonce"]
             self.assertEqual(json.loads(owner_file.read_text())["nonce"], owner_nonce)
             start = owner_nonce + 2000
@@ -901,6 +906,105 @@ class ArenaTests(unittest.TestCase):
                 self.run_prepared(self.trade("cancel", "--contract", "3", "--cloid", "777"))
                 self.assertEqual(g.sent[-1]["nonce"], start + 3)
                 self.assertEqual(json.loads(owner_file.read_text())["nonce"], owner_nonce)
+
+    def test_shared_nonce_migrates_each_profile_and_serializes_the_same_signer(self):
+        vault = arena_join.Vault
+        first = vault(arena_api.profile_root("dev") / arena_api.profile_id("A"))
+        second = vault(self.state)
+        for profile in (first, second):
+            profile.scope("dev")
+        first.save(f"nonce-{OWNER}.json", {"nonce": 999})
+        first.save("sent-entry-test.json", {"nonce": 998})
+        second.save(f"nonce-{OWNER}.json", {"nonce": 995})
+        second.save("sent-order-27.json", {"nonce": 1000})
+
+        def reserve(profile, stamp):
+            with profile.lock():
+                return profile.reserve_nonce(OWNER, stamp)
+
+        self.assertEqual(reserve(first, 900), 1000)
+        self.assertEqual(reserve(second, 900), 1001)
+        self.assertEqual(reserve(first, 1002), 1002)
+        self.assertEqual(reserve(second, 1002), 1003)
+        self.assertEqual(reserve(vault(first.path), 500), 1004)
+        shared = vault(arena_api.profile_root("dev") / f".nonces-{arena_api.CHAIN}" / OWNER)
+        with shared.lock(), self.assertRaisesRegex(arena.Rejected, "another-operation-running"):
+            reserve(second, 500)
+        self.assertEqual(reserve(second, 500), 1005)
+        self.assertFalse((second.path / "watermark.json").exists())
+
+    def interrupt_unlink(self, target, action):
+        original = Path.unlink
+        wire = arena_api.Wire("dev")
+        fired = []
+
+        def slow(path, *args, **kwargs):
+            if not fired and target(path):
+                fired.append(path)
+                # Arm only once the intended cleanup step has been reached.
+                signal.setitimer(signal.ITIMER_REAL, 0.03)
+                time.sleep(0.08)
+            return original(path, *args, **kwargs)
+
+        with patch.object(Path, "unlink", slow), self.assertRaisesRegex(arena.Rejected, "operation-deadline"):
+            with arena_api.operation(wire):
+                action()
+        self.assertEqual(len(fired), 1)
+        self.assertFalse(fired[0].exists())
+        self.assertNotIn(signal.SIGALRM, signal.pthread_sigmask(signal.SIG_BLOCK, set()))
+
+    def test_publication_preserves_no_overwrite_and_single_link_checks(self):
+        vault = arena_join.Vault(self.state)
+        vault.save("first.json", {"value": 1})
+        with self.assertRaises(FileExistsError):
+            vault.save("first.json", {"value": 2})
+        self.assertEqual(vault.load("first.json"), {"value": 1})
+        os.link(self.state / "first.json", self.state / "second.json")
+        with self.assertRaisesRegex(arena.Rejected, "unsafe-local-file"):
+            vault.load("first.json")
+
+    def test_expired_after_request_preparation_cannot_send(self):
+        wire = arena_api.Wire("dev")
+        encode = arena_api.canonical
+
+        def expire(body):
+            wire.end = time.monotonic() - 1
+            return encode(body)
+
+        with patch("arena_api.http.client.HTTPSConnection") as connect, patch(
+            "arena_api.canonical", side_effect=expire
+        ), self.assertRaisesRegex(arena.Rejected, "operation-deadline"):
+            wire.call("exchange", {"action": {"type": "cancelAll", "a": 1}})
+        connect.return_value.request.assert_not_called()
+        self.assertFalse(wire.submitted)
+
+    def test_alarm_during_intent_publication_allows_enrollment_recovery(self):
+        intent = self.state / "intent-test.json"
+        self.interrupt_unlink(lambda path: path.name.startswith(".new-") and intent.exists(), self.join)
+        self.assertFalse(self.gateway.writes)
+        self.assertEqual(intent.stat().st_nlink, 1)
+        saved = arena_join.Vault(self.state).load(intent.name)
+        self.assertEqual(self.join()["originalIdMatch"], "matched")
+        self.assertEqual(self.gateway.sent[-1]["action"]["requestId"], saved["businessId"])
+        self.assertEqual(self.gateway.writes.count("arenaTestFunds"), 1)
+
+    def test_alarm_during_preview_publication_and_consumption(self):
+        self.run_prepared(self.prepare_agent())
+        before = list(self.gateway.writes)
+
+        def preview():
+            return self.trade("action", "--json", '{"type":"cancelAll","a":3}')
+
+        self.interrupt_unlink(lambda path: path.name.startswith(".new-"), preview)
+        record, = self.state.glob("preview-*.json")
+        self.assertEqual(record.stat().st_nlink, 1)
+        self.assertIn("issuedMs", arena_join.Vault(self.state).load(record.name))
+        fresh = preview()
+        self.interrupt_unlink(lambda path: path.name.startswith("preview-"), lambda: self.run_prepared(fresh))
+        with self.assertRaisesRegex(arena.Rejected, "trade-preview-missing-or-used"):
+            self.run_prepared(fresh)
+        self.assertEqual(self.gateway.writes, before)
+        self.assertEqual(self.run_prepared(preview())["state"], "cancelled")
 
     def test_no_decimal_rounding_or_underflow_on_order_or_modify(self):
         with patch.dict(os.environ, HOME=self.temp.name):

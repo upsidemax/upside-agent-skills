@@ -2,6 +2,8 @@
 
 from contextlib import contextmanager
 import fcntl
+import hashlib
+from itertools import chain
 import json
 import os
 from pathlib import Path
@@ -16,7 +18,7 @@ import time
 # Observation never imports a signing dependency or unlocks the vault.
 import arena_protocol as protocol
 
-from arena_api import CAMPAIGN, CHAIN, ENVIRONMENTS, Rejected, canonical, check_agent_action, need
+from arena_api import CAMPAIGN, CHAIN, ENVIRONMENTS, Rejected, canonical, check_agent_action, need, profile_root
 
 
 def private_read(path, limit=65536):
@@ -38,11 +40,21 @@ def private_read(path, limit=65536):
         return data
 
 
+@contextmanager
+def local_publication():
+    """Defer the CLI alarm only while committing or removing a local file."""
+    previous = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM})
+    try:
+        yield
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, previous)
+
+
 class Vault:
     def __init__(self, path, *, create=True):
         self.path = Path(path).expanduser()
         if create and not self.path.exists():
-            self.path.mkdir(mode=0o700, parents=True)
+            self.path.mkdir(mode=0o700, parents=True, exist_ok=True)
         s = self.path.lstat()
         need(
             stat.S_ISDIR(s.st_mode)
@@ -65,17 +77,41 @@ class Vault:
         self._save(name, value, replace_entry)
 
     def reserve_nonce(self, address, timestamp):
-        """Caller holds the profile lock through signing and submission."""
-        name = "nonce-" + protocol._address(address) + ".json"
-        if self.has(name):
-            previous = self.load(name)["nonce"]
-        else:
-            # Older profiles have only send markers. Start above all of them.
-            previous = max((self.load(p.name)["nonce"] for p in self.path.glob("sent-*.json")), default=0)
-        need(type(previous) is int and 0 <= previous < protocol.I64_MAX, "invalid-nonce-watermark")
-        nonce = max(timestamp, previous + 1)
-        self._save(name, {"nonce": nonce}, True)
-        return nonce
+        """Lock order: profile, then local environment/chain/signer."""
+        env = self.load("scope.json")["environment"]
+        self.scope(env, readonly=True)
+        address = protocol._address(address)
+        root = Vault(profile_root(env) / f".nonces-{CHAIN}")
+        shared = Vault(root.path / address)
+        profile = hashlib.sha256(os.fsencode(self.path.resolve())).hexdigest()
+        imported = f"imported-{profile}.json"
+        with shared.lock():
+            migrate = not shared.has(imported)
+            if shared.has("watermark.json"):
+                previous = shared.load("watermark.json")["nonce"]
+            else:
+                need(migrate, "missing-nonce-watermark")
+                previous = 0
+            need(type(previous) is int and 0 <= previous < protocol.I64_MAX, "invalid-nonce-watermark")
+            # Each profile can bring older independent state, even if another
+            # profile already initialized this signer. Legacy sends lack signer IDs.
+            if migrate:
+                legacy = f"nonce-{address}.json"
+                for path in chain(self.path.glob(legacy), self.path.glob("sent-*.json")):
+                    value = self.load(path.name)["nonce"]
+                    need(type(value) is int and 0 <= value < protocol.I64_MAX, "invalid-nonce-watermark")
+                    previous = max(previous, value)
+            nonce = max(timestamp, previous + 1)
+            shared._save("watermark.json", {"nonce": nonce}, True)
+            if migrate:
+                # A deadline between these writes only repeats the max scan.
+                shared.save(imported, {"nonce": nonce})
+            return nonce
+
+    @local_publication()
+    def consume_preview(self, name):
+        (self.path / name).unlink()
+        self.sync_directory()
 
     def sync_directory(self):
         fd = os.open(self.path, os.O_RDONLY)
@@ -84,6 +120,7 @@ class Vault:
         finally:
             os.close(fd)
 
+    @local_publication()
     def _save(self, name, value, replace):
         temp = self.path / (".new-" + secrets.token_hex(8))
         fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
@@ -96,9 +133,9 @@ class Vault:
                 os.replace(temp, self.path / name)
             else:
                 os.link(temp, self.path / name, follow_symlinks=False)
-            self.sync_directory()
         finally:
             temp.unlink(missing_ok=True)
+            self.sync_directory()
 
     @contextmanager
     def lock(self):

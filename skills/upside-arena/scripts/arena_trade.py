@@ -403,7 +403,7 @@ def issue_preview(vault, digest):
         for path in vault.path.glob("preview-*.json"):
             if re.fullmatch(r"preview-[0-9a-f]{32}[.]json", path.name):
                 if issued - vault.load(path.name)["issuedMs"] >= PREVIEW_MS:
-                    path.unlink()
+                    vault.consume_preview(path.name)
         token = secrets.token_hex(16)
         vault.save(f"preview-{token}.json", {"digest": digest, "issuedMs": issued})
         return token
@@ -417,8 +417,7 @@ def consume_preview(vault, token, digest):
     record = vault.load(name)
     need(record["digest"] == digest, "trade-confirmation-mismatch")
     need(0 <= now() - record["issuedMs"] < PREVIEW_MS, "trade-preview-expired")
-    (vault.path / name).unlink()
-    vault.sync_directory()
+    vault.consume_preview(name)
 
 
 def trade(a, wire):
