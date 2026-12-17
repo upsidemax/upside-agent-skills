@@ -10,7 +10,7 @@ import sys
 
 from arena_api import (
     CAMPAIGN, SYNC_ACTIONS, GatewayError, Rejected, canonical, check_agent_action,
-    need, now, profile_path, wire_object,
+    exit_schema, need, now, profile_path, wire_object,
 )
 import arena_protocol as protocol
 from arena_binding import binding, owner_id
@@ -408,13 +408,6 @@ def consume_preview(vault, token, digest, phase):
     vault.consume_preview(name)
 
 
-def risk_increasing(action):
-    if action["type"] in {"cancel", "cancelAll", "cancelByCloid", "cancelConditional", "cancelTpSl"}:
-        return False
-    return not (action["type"] == "order" and action.get("orders")
-                and all(leg.get("r") is True for leg in action["orders"]))
-
-
 def trade(a, wire, phase):
     """Preview without --execute. Submit only the exact action that was previewed."""
     from arena_import import check_phase, phase_key, require_registration
@@ -475,7 +468,7 @@ def trade(a, wire, phase):
         need(not any(vault.has(m) for m in markers), "order-already-sent-reconcile")
         from arena_wallet import envelope
 
-        if risk_increasing(action):
+        if exit_schema(action) is None:
             require_registration(wire, owner, phase)
         check_phase(wire, expected)
         signer = agent_signer(a, vault, agent)

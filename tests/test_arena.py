@@ -1069,18 +1069,21 @@ class ArenaTests(unittest.TestCase):
 
     def test_non_trading_actions_stop_before_preview_signing_and_transport(self):
         self.import_agent()
-        local = arena_wallet.Signer("11" * 32)
-        adapter = arena_wallet.Signer(address=self.gateway.agent, command="/unused", env="dev")
         blocked = arena_api.FUNDS_ACTIONS | arena_api.OWNER_ACTIONS | {
             "PrOtOcOl_Transfer", "newVaultOp", "lpClaim", "burnTokens", "agentRenewal",
             "adminLock", "requestSend", "bridgeIn", "topUpDeposit", "arenaPhaseTransition",
         }
+        self.assert_blocked_actions([{"type": kind} for kind in sorted(blocked)])
+        self.run_prepared(self.trade("action", "--json", '{"type":"futureAgentAction"}'))
+
+    def assert_blocked_actions(self, actions):
+        local = arena_wallet.Signer("11" * 32)
+        adapter = arena_wallet.Signer(address=self.gateway.agent, command="/unused", env="dev")
         with patch("arena_wallet.subprocess.Popen") as spawn, patch.object(
             keys.PrivateKey, "sign_msg_hash"
         ) as sign, patch("arena_api.http.client.HTTPSConnection") as connect:
-            for kind in sorted(blocked):
-                action = {"type": kind}
-                with self.subTest(kind=kind):
+            for action in actions:
+                with self.subTest(action=action):
                     with self.assertRaises(arena.Rejected):
                         self.trade("action", "--json", json.dumps(action))
                     for signer in (local, adapter):
@@ -1095,7 +1098,62 @@ class ArenaTests(unittest.TestCase):
             connect.assert_not_called()
         self.assertFalse(self.gateway.writes)
         self.assertFalse(list(self.state.glob("preview-*")))
-        self.run_prepared(self.trade("action", "--json", '{"type":"futureAgentAction"}'))
+
+    def test_nested_actions_and_disguised_exits_never_sign_or_send(self):
+        self.import_agent()
+        bad = {"type": "protocolTransfer"}
+        good = {"type": "updateLeverage"}
+        self.assert_blocked_actions([
+            dict(type="batch", actions=[good, bad]),
+            dict(type="batch", actions={"type": "approveAgent"}),
+            dict(type="batch", payload=[{"child": [{"action": [bad]}]}]),
+            dict(type="batch", payload=[{"child": [{"anything": bad}]}]),
+            dict(type="batch", actions=[{"payload": good}]),
+            dict(type="batch", actions=[dict(type="cancelAll", extra=True)]),
+            dict(type="cancelAll", actions=[bad]),
+            dict(type="cancelAll", actions=[good]),
+            dict(type="cancelAll", contracts=[1, good]),
+            dict(type="cancel", cancels=[dict(a=3, o=1, extra=0)]),
+            dict(type="cancelByCloid", cancels=[dict(a=3, cloid={"action": good})]),
+            dict(type="cancelConditional", oid=3, extra=1),
+            dict(type="cancelTpSl", a=3, positionSide=0, orders=[]),
+            dict(type="order", orders=[dict(r=True), dict(r=True, actions=[good])]),
+            dict(type="order", orders=[dict(r=True, t={"limit": {"tif": good}})]),
+            dict(type="order", orders=[dict(r=True)], extra=1),
+            dict(type="order", orders=[dict(r=False, metadata={"other": bad})]),
+        ])
+        arena_api.check_agent_action(dict(type="batch", actions=[good, {"type": "futureTrade"}]))
+
+    def test_normal_reduce_only_multi_leg_exit(self):
+        self.import_agent()
+        leg = dict(a=3, b=True, p="1000", s="200", r=True, t={"limit": {"tif": "Gtc"}}, c="777")
+        stop = dict(leg, c="778", t={"trigger": dict(triggerPx="900", isMarket=True,
+                                                     tpsl="sl", triggerPriceType=0)})
+        batch = dict(type="order", grouping="na", orders=[leg, stop])
+        with patch.object(self.gateway, "registration", None):
+            self.run_prepared(self.trade("action", "--json", json.dumps(batch)))
+        self.assertEqual(self.gateway.sent[-1]["action"], batch)
+
+    def test_action_words_use_boundaries_and_keep_explicit_funds_denied(self):
+        for kind in ("cancelPosition", "cancelPendingOrders", "cancelPostOnly", "setCommissionRate",
+                     "blockTrade", "amendOrder", "resendOrder", "preapproveOrder", "subarenaOrder"):
+            arena_api.check_agent_action({"type": kind})
+        self.import_agent()
+        self.assert_blocked_actions([{"type": kind} for kind in (
+            "addLP", "MMClaim", "new_lp_order", "set-MM-limit", "adminLock", "sendOrder",
+            "approveOrder", "arenaOrder", "revoke_agent", "usd_send", "multi_sig", "UNLOCK_COLLATERAL",
+            "protocoltransfer", "xwithdrawal", "xDepositOrder", "vaultRedeem", "lock_into_share_group",
+        )])
+
+    def test_non_ascii_action_and_key_denied_after_nfkc(self):
+        self.import_agent()
+        self.assert_blocked_actions([
+            {"type": "protocolTr\u0430nsfer"},
+            {"type": "batch", "data": [{"type": "\u0430pproveAgent"}]},
+            {"type": "futureTrade", "config": {"p\u0430ssword": "hidden"}},
+            {"type": "\uff50rotocolTransfer"},
+        ])
+        arena_api.check_agent_action({"type": "futureTrade", "memo": "caf\u00e9"})
 
     def test_sensitive_nested_fields_never_reach_output(self):
         self.import_agent()

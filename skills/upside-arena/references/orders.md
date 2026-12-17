@@ -50,7 +50,7 @@ Complete registration and agent authorization on the [Arena page](https://dev.up
 
 - Each preview binds the current stage, data phase and stage version. If these change, check the receipt and request a new preview and approval. Do not replay a stale command. Execution rechecks phase and delegation after signing.
 - To open or change exposure, including leverage and mixed batches, the current phase must have a registered participant, confirmed funding and applied HP. The signup deadline alone does not disqualify an existing trader. Cancellations, orders whose every leg has `r: true`, and public reads do not require a ready registration. Signing still requires a live agent.
-- The launcher blocks fund movement (including protocol transfers), account operations, authorization changes and Arena writes before preview, signing and submission. The denylist keeps new trading types available. Confirm the meaning of each action before using it. Never include credentials in raw JSON, even nested in an order.
+- The launcher blocks fund movement (including protocol transfers), account operations, authorization changes and Arena writes before preview, signing and submission. These checks include nested actions. Cancellations and all-reduce-only orders reject extra fields, including child actions. Use ASCII field and action names. New trade types can pass the denylist, but new meanings and name collisions require review. Confirm the meaning of each action before using it. Never include credentials in raw JSON, even nested in an order.
 
 ## Read account scope
 

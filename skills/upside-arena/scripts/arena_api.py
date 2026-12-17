@@ -31,16 +31,25 @@ FUNDS_ACTIONS = {
     "transferSubToVault", "transferVaultToSub", "vaultDeposit", "vaultRedeem",
     "lpDeposit", "lpWithdraw", "lpRefinance", "mmDeposit", "mmWithdraw", "mmTransferToLp",
 }
-FUNDS_WORDS = ("transfer", "withdraw", "send", "deposit", "vault", "lp", "mm", "lock",
-               "bridge", "redeem", "mint", "burn", "payout", "faucet", "refinance", "stake", "funds", "airdrop", "cashout", "disburse", "remit")
-OWNER_WORDS = ("arena", "register", "registration", "enroll", "approve", "revoke", "renew",
-               "authoriz", "delegat", "subaccount", "permission", "multisig")
+FUNDS_NAMES = {kind.lower() for kind in FUNDS_ACTIONS}
+OWNER_NAMES = {kind.lower() for kind in OWNER_ACTIONS}
+FUNDS_WORDS = set("send vault lp mm lock unlock bridge redeem mint burn payout faucet refinance "
+                  "stake unstake funds airdrop cashout disburse remit".split())
+OWNER_WORDS = set("arena register registration enroll approve approval revoke renew renewal authorize "
+                  "authorization delegate delegation subaccount permission multisig".split())
 SENSITIVE = ("privatekey", "privkey", "mnemonic", "passphrase", "password", "passwd",
              "secret", "seed", "recoveryphrase", "agentkey", "ownerkey", "apikey", "credential", "passcode", "signingkey", "accesstoken", "authtoken")
 
 
+def ascii_name(text, reason):
+    need(isinstance(text, str), reason)
+    value = unicodedata.normalize("NFKC", text)
+    need(value.isascii(), reason)
+    return value
+
+
 def normalized(text):
-    return re.sub("[^a-z0-9]", "", unicodedata.normalize("NFKC", text).casefold())
+    return re.sub("[^a-z0-9]", "", text.lower())
 
 
 def check_public_fields(obj):
@@ -49,7 +58,7 @@ def check_public_fields(obj):
         item = stack.pop()
         if isinstance(item, dict):
             for key, value in item.items():
-                field = normalized(key)
+                field = normalized(ascii_name(key, "sensitive-field-not-allowed"))
                 need(not any(word in field for word in SENSITIVE), "sensitive-field-not-allowed")
                 stack.append(value)
         elif isinstance(item, list):
@@ -80,23 +89,82 @@ def wire_object(text):
     return obj
 
 
-def check_action(action):
-    need(isinstance(action, dict), "invalid-action")
-    kind = action.get("type")
-    need(isinstance(kind, str) and kind and kind.isprintable() and kind.strip() == kind, "invalid-action")
-    check_public_fields(action)
+# Only registration-exempt exits have a closed field schema. A None leaf
+# accepts a scalar, a one-item list describes each array member.
+EXIT_FIELDS = {
+    "cancel": {"cancels": [{"a": None, "o": None}]},
+    "cancelByCloid": {"cancels": [{"a": None, "cloid": None}]},
+    "cancelAll": {"a": None, "contracts": [None]},
+    "cancelConditional": {"oid": None},
+    "cancelTpSl": {"a": None, "positionSide": None},
+}
+REDUCING_LEG = dict.fromkeys("a b p s r c builderAddress builderFee tpPrice tpLimitPrice tpSize "
+                            "tpTriggerType tpOrderType slPrice slLimitPrice slSize slTriggerType slOrderType".split())
+REDUCING_LEG["t"] = {
+    "market": {}, "limit": {"tif": None},
+    "trigger": dict.fromkeys(("triggerPx", "isMarket", "tpsl", "triggerPriceType")),
+}
+
+
+def exit_schema(action):
+    if action["type"] == "order":
+        legs = action.get("orders")
+        if isinstance(legs, list) and legs and all(isinstance(x, dict) and x.get("r") is True for x in legs):
+            return {"grouping": None, "orders": [REDUCING_LEG]}
+    return EXIT_FIELDS.get(action["type"])
+
+
+def check_exit(value, schema):
+    # Recursion is bounded by the fixed schema, independent of input depth.
+    error = "unexpected-exit-field"
+    if schema is None:
+        need(not isinstance(value, (dict, list)), error)
+    elif isinstance(schema, list):
+        need(isinstance(value, list), error)
+        for item in value:
+            check_exit(item, schema[0])
+    else:
+        need(isinstance(value, dict) and value.keys() <= schema.keys(), error)
+        for key, item in value.items():
+            check_exit(item, schema[key])
+
+
+def _check_action_node(action):
+    kind = ascii_name(action.get("type"), "invalid-action")
     name = normalized(kind)
-    need(name, "invalid-action")
-    need(kind not in FUNDS_ACTIONS and not any(word in name for word in FUNDS_WORDS),
+    need(name and kind.isprintable() and kind.strip() == kind, "invalid-action")
+    # Split camelCase, acronym runs and separators before checking short words.
+    words = {w.lower() for w in re.findall(r"[A-Z]+(?=[A-Z][a-z]|[^A-Za-z]|$)|[A-Z]?[a-z]+", kind)}
+    need(name not in FUNDS_NAMES and not words & FUNDS_WORDS
+         and not any(word in name for word in ("transfer", "withdraw", "deposit", "cashout", "airdrop")),
          "main-wallet-funds-not-supported")
-    need(kind not in OWNER_ACTIONS and not any(word in name for word in OWNER_WORDS),
+    need(name not in OWNER_NAMES and not words & OWNER_WORDS
+         and not any(word in name for word in ("multisig", "subaccount", "authoriz", "delegat")),
          "unsigned-agent-action-required")
+    need(not {"upsideChain", "action", "nonce", "signature", "sync"}.intersection(action),
+         "unsigned-agent-action-required")
+    schema = exit_schema(action)
+    if schema is not None:
+        check_exit(action, {"type": None, **schema})
 
 
 def check_agent_action(action):
-    check_action(action)
-    need(not {"upsideChain", "action", "nonce", "signature", "sync"}.intersection(action),
-         "unsigned-agent-action-required")
+    check_public_fields(action)
+    stack = [(action, True)]
+    while stack:
+        item, required = stack.pop()
+        if required:
+            need(isinstance(item, dict) and "type" in item, "invalid-action")
+        if isinstance(item, dict):
+            if "type" in item:
+                _check_action_node(item)
+            for key, child in item.items():
+                if key in ("action", "actions"):
+                    stack.extend((entry, True) for entry in (child if isinstance(child, list) else [child]))
+                else:
+                    stack.append((child, False))
+        elif isinstance(item, list):
+            stack.extend((entry, False) for entry in item)
 
 
 def profile_root(env):
