@@ -14,7 +14,7 @@ Each skill is a single Markdown file (`SKILL.md`) with a YAML frontmatter header
 
 | skill | when to activate | main flow |
 |---|---|---|
-| [`upside-arena`](skills/upside-arena/SKILL.md) | join or follow Upside Arena | check stage → prepare entry → verify receipt, HP and standings |
+| [`upside-arena`](skills/upside-arena/SKILL.md) | join or follow Upside Arena | register on the page → import agent → verify receipt, HP and standings |
 | [`upside-test`](skills/upside-test/SKILL.md) | user wants to **try / experience** the product ("let me try it", "give me a demo") | one-command flows on **Devnet** (by default): register → balance → place & cancel an order, plus live market, explain, tour |
 | [`upside-onboarding`](skills/upside-onboarding/SKILL.md) | user has no account, or funds are 0 | register (Mainnet invitation) → check balance → fund the account if it is 0 |
 | [`upside-trading`](skills/upside-trading/SKILL.md) | user wants to trade, query price, or manage orders | market state → place limit/IOC → query orders → cancel |
@@ -27,9 +27,7 @@ See the [API request index](skills/upside-advanced/references/api-index.md) for 
 
 Ask “Can I join Arena?” or “Show me the Arena schedule and leaderboard”. The [Arena skill](skills/upside-arena/SKILL.md) runs on Dev. An unavailable endpoint stops the flow.
 
-Ask your agent **“Sign me up for Upside Arena.”** When entry is open, review the proposed name, wallet and reactions in one card. Reply **1** to proceed, **2** to edit or **3** to cancel. The agent handles setup, submission and receipt checks in the same chat. Once entered, ask it to place or cancel an Arena order, for example **“Buy 0.001 BTC-USDC at 45000 in Arena.”** The registered agent wallet signs it while its trading access is valid. If it needs local access, approve the specific request in your agent.
-
-Use a trusted, persistent agent environment. The new dedicated wallet unlocks under the same OS account. Never paste a password or private key into chat. See [account options](skills/upside-arena/references/participation.md) for existing wallets. Arena ignores the exchange defaults below.
+For Arena registration, test funds and agent authorization, direct users to the [Dev Arena page](https://dev.upsidemax.xyz/arena). Users save the page-issued agent key in a 0600 file, then use [import-agent](skills/upside-arena/references/participation.md) with a separate 0600 passphrase file. The Arena skill never generates private keys or accepts owner keys. Never paste secrets into chat. Arena ignores the exchange defaults below.
 
 ## Quick start
 
@@ -105,7 +103,7 @@ Use `api-dev.upsidemax.xyz` for Devnet HTTP and WebSocket requests. The gateway 
 │   ├── quick_start.py       # one-shot e2e
 │   └── 01_register.py … 10_use_saved_wallet.py
 └── skills/              # AI-agent skill files (Claude / Codex / Cursor)
-    ├── upside-arena/    # event entry, receipts and spectator views
+    ├── upside-arena/    # agent import, receipts and spectator views
     ├── upside-test/     # guided one-command experience (start here)
     ├── upside-onboarding/
     ├── upside-trading/

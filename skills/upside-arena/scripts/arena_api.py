@@ -14,7 +14,7 @@ ENVIRONMENTS = {"dev": "api-dev.upsidemax.xyz"}
 CHAIN = 9767
 CAMPAIGN = "arena-s1"
 MAX_BYTES = 1_048_576
-# These owner operations use the dedicated entry and wallet flows.
+# Owner operations are forbidden even via raw actions.
 OWNER_ACTIONS = {
     "registerAccount", "approveAgent", "revokeAgent", "createSubAccount", "createVaultSubAccount",
     "approveMmApplication", "rejectMmApplication", "enrollUserToMarketDeployer",
@@ -109,9 +109,6 @@ class GatewayError(Rejected):
                 reason = "arena-unavailable"
             else:
                 reason = "read-unavailable"
-        elif route == "entry":
-            reason = "entry-rate-limited"
-        self.initial_read = False
         self.route = route
         if status == 403 and route == "info":
             reason = "read-access-denied"
@@ -176,7 +173,7 @@ class Wire:
     def _call(self, route, body):
         need(route in ("info", "exchange"), "route-not-allowed")
         if route == "exchange":
-            check_action(body.get("action"))
+            check_agent_action(body.get("action"))
         else:
             need(isinstance(body.get("type"), str) and body["type"], "invalid-info-type")
         left = self.end - time.monotonic()
@@ -257,50 +254,3 @@ class Wire:
                     "response-binding-mismatch",
                 )
         return data
-
-
-def join_confirmation(a, phase):
-    """Public checksum for the reviewed options, never proof of owner identity."""
-    options = [
-        CAMPAIGN,
-        a.env,
-        phase,
-        a.name,
-        a.chat_lines,
-        a.agent_minutes,
-        str(profile_path(a).resolve()),
-        a.address,
-        a.agent_address,
-        a.wallet_command,
-        a.env_file,
-        a.passphrase_file,
-    ]
-    return hashlib.sha256(canonical(options)).hexdigest()[:20]
-
-
-def settings_confirmation(a):
-    options = [
-        "arenaSettings",
-        CAMPAIGN,
-        a.env,
-        a.phase,
-        a.name,
-        a.chat_lines,
-        str(profile_path(a).resolve()),
-        a.passphrase_file,
-    ]
-    return hashlib.sha256(canonical(options)).hexdigest()[:20]
-
-
-def check_execution(a):
-    if a.command == "settings" and a.confirm is not None:
-        need(a.execute and a.confirm == settings_confirmation(a), "settings-confirmation-mismatch")
-    elif a.command == "join" and a.confirm is not None:
-        need(a.execute and a.confirm == join_confirmation(a, a.phase), "entry-confirmation-mismatch")
-    else:
-        import sys
-
-        need(
-            sys.stdin.isatty() and sys.stderr.isatty(),
-            "prepare-non-interactive" if a.command == "join" else "settings-preview-required",
-        )

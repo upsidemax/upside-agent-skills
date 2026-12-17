@@ -88,22 +88,10 @@ def profile(a):
     path = profile_path(a)
     need(Path(path).is_dir(), "saved-state-directory-not-found")
     vault = Vault(path, create=False)
-    vault.scope(a.env, readonly=True)
-    saved = [
-        vault.load(f"intent-{stage}.json")
-        for stage in ("test", "formal")
-        if vault.has(f"intent-{stage}.json")
-    ]
-    need(saved, "saved-entry-not-found")
-    owner = protocol._address(saved[0]["owner"])
-    agent = protocol._address(saved[0]["agent"])
-    need(
-        all(
-            i["env"] == a.env and i["name"] == a.name and i["owner"] == owner and i["agent"] == agent
-            for i in saved
-        ),
-        "saved-intent-mismatch",
-    )
+    saved = vault.profile()
+    need(saved["env"] == a.env and saved["name"] == a.name, "saved-profile-mismatch")
+    owner = protocol._address(saved["owner"])
+    agent = protocol._address(saved["agent"])
     need(owner != agent, "distinct-agent-required")
     return vault, owner, agent
 
@@ -351,14 +339,13 @@ def build(a, wire, account):
 
 
 def agent_signer(a, vault, agent):
-    from arena_wallet import Signer
+    from arena_wallet import Signer, vault_password
 
     if a.wallet_command:
         return Signer(address=agent, command=a.wallet_command, env=a.env)
-    from arena_join import vault_password
 
     need(vault.has("vault.json"), "saved-signer-required")
-    secret = vault.decrypt(vault_password(a, vault)).get("agent")
+    secret = vault.decrypt(vault_password(a.passphrase_file))
     need(secret, "saved-agent-key-required")
     signer = Signer(secret)
     need(signer.address == agent, "saved-key-binding")
@@ -476,7 +463,7 @@ def trade(a, wire):
 
         signer = agent_signer(a, vault, agent)
         nonce = vault.reserve_nonce(signer.address, now())
-        request = envelope(signer, action, nonce, delegated=True, end=getattr(wire, "end", None))
+        request = envelope(signer, action, nonce, end=getattr(wire, "end", None))
         if action["type"] in SYNC_ACTIONS:
             request["sync"] = True
         # A wallet prompt can outlive the delegation.

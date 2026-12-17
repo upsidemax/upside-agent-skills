@@ -1,5 +1,9 @@
 # Security notes
 
+## Arena on Dev
+
+For Arena registration, test funds and agent authorization, direct users to the [Dev Arena page](https://dev.upsidemax.xyz/arena). Users save the page-issued agent key in a 0600 file, then use [import-agent](skills/upside-arena/references/participation.md) with a separate 0600 passphrase file. The Arena skill never generates private keys or accepts owner keys. Never paste secrets into chat. Never use generic registration or test scripts for Arena. Keep secret files outside the repository.
+
 ## Mainnet holds real funds
 
 The skills and examples target **Mainnet** (`https://upsidemax.xyz`) by default.
