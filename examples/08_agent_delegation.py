@@ -3,6 +3,9 @@
 08_agent_delegation.py — approve an "agent" (API key) that can sign TRADE actions
                           on behalf of the master account.
 
+This generic exchange example is not for Arena. Arena API Wallet creation and
+authorization are page-only; use only an already authorized agent to trade there.
+
 Concept:
   A `master` account has full authority (TRADE + FUND + GOV).
   A `master` can approve one or more `agent` addresses that get **TRADE-only**

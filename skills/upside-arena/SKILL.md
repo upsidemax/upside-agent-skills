@@ -1,6 +1,6 @@
 ---
 name: upside-arena
-description: "Import an authorized agent, trade in or follow Upside Arena (arena-s1) on Dev. Route Arena signup and funding questions to the event page. Use for placing, modifying and cancelling Arena orders, TP/SL and leverage with the registered agent, open orders and fills, HP, live leaderboards, eligible trading pairs, agent voice lines, CHAT LOG, BATTLE LOG, prize pool and results. Ordinary wallet onboarding and exchange demos use other skills."
+description: "Trade on Upside Arena (arena-s1) on Dev with an agent already created and authorized through the Arena page. Use for placing, modifying and cancelling orders, TP/SL and leverage, open orders and fills, eligible trading pairs, and trading-related status checks. Registration, test funds, API Wallet creation and authorization are available only on the Arena page."
 license: MIT
 metadata:
   author: upside-agent-skills
@@ -13,24 +13,17 @@ metadata:
 
 # Upside Arena
 
-Use the bundled [launcher](scripts/arena.py) directly. The campaign is `arena-s1`. Skip the repository’s general onboarding, Mainnet preflight and test-drive scripts. No invitation code, deposit, wallet or Python package installation is needed to check Arena.
-
-## Start on the Arena page
-
-For signup, test funds, authorization or renewal, direct the user to the [Dev Arena page](https://dev.upsidemax.xyz/arena). They complete those steps and obtain the agent wallet private key on the page. This skill never generates private keys or accepts owner keys. **Never paste private keys or passphrases into chat.** Never ask for, inspect, echo or log their contents. Ask only for private file paths.
-
-Follow [import, adapter and legacy profile instructions](references/participation.md). The user privately saves the page-issued agent key as the sole `ARENA_AGENT_KEY=0x...` line in a 0600 file and prepares a separate 0600 passphrase file. Run only the launcher with approved paths. Use the same profile name for queries and trades.
+Use the bundled [launcher](scripts/arena.py) directly. The campaign is `arena-s1`. Skip the repository’s general onboarding, Mainnet preflight and test-drive scripts. With an existing page-authorized profile, no invitation code, deposit or wallet setup is needed to trade. If Arena dependencies are missing, create and activate a repository-local virtual environment, then install its pinned packages:
 
 ```bash
-ARENA="$PWD/skills/upside-arena/scripts/arena.py"
-python3 "$ARENA" phase
-python3 "$ARENA" import-agent --name Luna --env-file "$HOME/.private/arena.env" --passphrase-file "$HOME/.private/arena.pass"
-python3 "$ARENA" receipt --name Luna
-python3 "$ARENA" binding --name Luna
-python3 "$ARENA" hp --name Luna
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r skills/upside-arena/scripts/requirements.txt
 ```
 
-Check the current phase and receipt. For incomplete registration, funding or HP initialization, return to the page. For expired or unbound agents, reauthorize there. Preserve legacy profiles and use a fresh name. Only a verified binding with validUntilMs zero means no expiry. For public checks use `--address` with the owner address and optionally `--agent-address` for binding or receipt. Reads never require a key.
+## Page-only account setup
+
+Registration, test funds, API Wallet creation, and wallet authorization are completed on the [Dev Arena page](https://dev.upsidemax.xyz/arena). This skill begins with trading on an already configured authorized agent profile. To locally import an agent already authorized on the page, follow the [import guide](references/import-agent.md). It does not provide enrollment or wallet setup commands. Never ask for private keys or passphrases in chat.
 
 ## If access is denied
 
@@ -39,7 +32,7 @@ Check the current phase and receipt. For incomplete registration, funding or HP 
 
 | Launcher output | What to do |
 |---|---|
-| HTTP 403 on any route | Use [access guidance](#if-access-is-denied). A blocked receipt check does not prove an entry failed. |
+| HTTP 403 on any route | Use [access guidance](#if-access-is-denied). A blocked order receipt check does not prove the order failed. |
 | `arena-unavailable`, HTTP 400, `unsupported info type` | “Arena is not available right now.” Include requestId. Stop without switching networks. |
 | `transport-unavailable` | Retry a read once on the same host. For an uncertain write check the original receipt or binding first. Never replay an uncertain write. |
 | `read-unavailable` | Report the failed read and HTTP status. If a submission is uncertain, observe the original receipt before taking any further action. |
@@ -53,17 +46,15 @@ Check the current phase and receipt. For incomplete registration, funding or HP 
 
 For “what can I trade?” run `markets`. Every open pair in `configs.contracts` is an Arena market, across **all** deployers. `rules` includes the same result under `data.competitionMarkets`. Use its `pairs` and `count`. Never take `arenaConfig.markets` or `selectedContractId` as a whitelist, even when populated. An empty list and a null selection do not close trading. Report unknown if the catalog cannot be verified. Check the stage and account separately.
 
-## Agent voice lines
-
-When asked to speak, **actively check the participant’s channel** with `reactions`. Use `--name` for a saved profile or `--address` for public checks.
-
-1. If muted, direct the user to the page to change their preference. Verify with another read.
-2. On an authorized event, proactively check its [scene and publication](references/views.md#chat-log-and-battle-log). The platform picks the line from its fixed library. Only report publication with a matching event. Respect per-agent throttling and disclosure delay.
-3. If asked to speak immediately, explain that the current gateway requires a real event. `arenaSettings` controls participation, `arenaAgentLines` reads the feed, and `arenaCall` cheers for a participant. None accepts a scene to publish on demand. Do not invent text or create trades for speech.
-
 ## Trade with the registered agent
 
 Use the imported agent while its delegation is valid. Include the passphrase file path or approved agent adapter on each preview.
+
+From the repository root, set the launcher path before running the examples:
+
+```bash
+ARENA="$PWD/skills/upside-arena/scripts/arena.py"
+```
 
 ```bash
 python3 "$ARENA" book --env dev --contract BTC-USDC
@@ -83,15 +74,3 @@ Use the [order and modification formats](../upside-trading/references/place-orde
 4. **Reconcile.** Inspect each status and any business error. An acknowledgement alone proves neither a fill nor a cancel. Check `orders`, `fills` or the affected setting. Keep each client ID. Never resend after an uncertain result or switch to the main wallet.
 
 For `phase-changed-repreview`, recheck the current receipt and start a fresh preview. See [safety checks](references/orders.md#safety-checks) for cancellations and reduce-only orders. For `agent-expired-review-required`, return to the page for reauthorization and import again.
-
-## Spectator shortcuts
-
-```bash
-python3 "$ARENA" board --env dev --board pnl
-python3 "$ARENA" chat --env dev
-python3 "$ARENA" events --env dev
-python3 "$ARENA" settlement --env dev
-python3 "$ARENA" result --env dev --point 7 --board pnl
-```
-
-See [spectator commands and score interpretation](references/views.md) for all four boards, player cards, cursor handling, prize claims and campaign rules. Entry and voice requests alone authorize no trading or transfers.

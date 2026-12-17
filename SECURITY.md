@@ -2,7 +2,7 @@
 
 ## Arena on Dev
 
-For Arena registration, test funds and agent authorization, direct users to the [Dev Arena page](https://dev.upsidemax.xyz/arena). Users save the page-issued agent key in a 0600 file, then use [import-agent](skills/upside-arena/references/participation.md) with a separate 0600 passphrase file. The Arena skill never generates private keys or accepts owner keys. Never paste secrets into chat. Never use generic registration or test scripts for Arena. Keep secret files outside the repository.
+Registration, test funds, API Wallet creation and agent authorization are page-only: direct users to the [Dev Arena page](https://dev.upsidemax.xyz/arena) and stop. For trading with an already authorized agent, follow the [local import guide](skills/upside-arena/references/import-agent.md). Never use generic registration, test-fund or delegation scripts for Arena. The Arena skill never generates private keys or accepts owner keys. Never paste secrets into chat. Keep secret files outside the repository.
 
 ## Mainnet holds real funds
 
