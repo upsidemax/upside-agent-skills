@@ -1,4 +1,4 @@
 interface:
   display_name: "Upside Arena"
-  short_description: "Import a page-authorized agent and trade on Dev"
+  short_description: "Trade on Dev with a page-authorized Arena agent"
   default_prompt: "Use $upside-arena to guide me to the Dev Arena page, then import the page-issued agent via import-agent from a 0600 file. Never generate keys or ask for secrets in chat."

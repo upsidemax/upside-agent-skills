@@ -53,8 +53,11 @@ TRADING = ("book", "orders", "fills", *TRADE_WRITES)
 
 PAGE = "https://dev.upsidemax.xyz/arena"
 IMPORT_GUIDE = (
-    f"Register and authorize your agent at {PAGE}. Save the agent private key from the page "
-    "as ARENA_AGENT_KEY in a 0600 file and import with --env-file. Never paste a private key "
+    f"First complete registration and API Wallet creation and authorization on {PAGE}. "
+    "This command only imports an already authorized agent key into a local profile; it "
+    "cannot register, claim test funds, create a wallet, or authorize an agent. Save the "
+    "page-issued agent private key as ARENA_AGENT_KEY in a 0600 file and import with "
+    "--env-file. Never paste a private key "
     "into chat or the command line. For an external signer, import with --agent-address "
     "and use --wallet-command when trading."
 )

@@ -44,7 +44,7 @@ The gateway enforces campaign rules. Inspect all batch statuses separately and c
 
 Arena profiles under the same local user share nonce allocation per environment, chain and signer, including custom state directories. Coordinate nonce use separately with any other device or external client using that signer.
 
-Complete registration and agent authorization on the [Arena page](https://dev.upsidemax.xyz/arena). Save the page-issued agent key in a private 0600 file and [run import-agent](participation.md#local-import). Never paste keys into chat. The skill generates no private keys. Only the saved agent may sign. For expired or missing delegation, stop and return to the page for reauthorization. Never export an Arena key for generic examples.
+Registration, test funds, API Wallet creation and agent authorization are page-only. To trade, import only the agent key already issued for an API Wallet authorized on the [Arena page](https://dev.upsidemax.xyz/arena), using a private 0600 file and the launcher’s `import-agent` command. That command only creates a local trading profile; it cannot enroll, claim funds, create a wallet or authorize an agent. Never paste keys into chat. Only the authorized agent may sign. For expired or missing delegation, return to the page for reauthorization. Never export an Arena key for generic examples.
 
 ## Safety checks
 
