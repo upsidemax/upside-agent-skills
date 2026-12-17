@@ -12,13 +12,13 @@ EIP-712 chainId: 9788
 ## Devnet
 
 ```
-REST:  https://dev.upsidemax.xyz/exchange
-REST:  https://dev.upsidemax.xyz/info
-WS:    wss://dev.upsidemax.xyz/ws
+REST:  https://api-dev.upsidemax.xyz/exchange
+REST:  https://api-dev.upsidemax.xyz/info
+WS:    wss://api-dev.upsidemax.xyz/ws
 EIP-712 chainId: 9767
 ```
 
-Select Devnet with `UPSIDE_BASE_URL=https://dev.upsidemax.xyz`; the WebSocket URL and
+Select Devnet with `UPSIDE_BASE_URL=https://api-dev.upsidemax.xyz`; the WebSocket URL and
 chainId follow it. Mainnet holds real funds. `/exchange` handles all signed writes; `/info` handles all reads; `/ws` handles the JSON subscribe WebSocket protocol.
 
 ## Header conventions

@@ -18,6 +18,7 @@ import arena
 import arena_api
 import arena_join
 import arena_protocol
+import arena_wallet
 from eip712 import eip712_digest
 from eth_keys import keys
 
@@ -237,10 +238,26 @@ class ArenaTests(unittest.TestCase):
             "data"
         ]
 
+    def test_existing_dev_scope_uses_api_without_rewriting_wallet(self):
+        vault = arena_wallet.Vault(self.state)
+        vault.scope("dev")
+        scope = vault.load("scope.json")
+        self.assertEqual(scope["gatewayOrigin"], "https://api-dev.upsidemax.xyz")
+        scope["gatewayOrigin"] = "https://dev.upsidemax.xyz"
+        path = self.state / "scope.json"
+        path.write_text(json.dumps(scope))
+        vault.scope("dev", readonly=True)
+        self.assertEqual(vault.load("scope.json"), scope)
+        for change in ({"chainId": 9788}, {"environment": "qa"}, {"campaignId": "other"},
+                       {"gatewayOrigin": "https://dev.upsidemax.xyz.invalid"}):
+            path.write_text(json.dumps(dict(scope, **change)))
+            with self.assertRaisesRegex(arena.Rejected, "state-environment-conflict"):
+                vault.scope("dev", readonly=True)
+
     def test_default_and_offline(self):
         with patch.dict(os.environ, UPSIDE_BASE_URL="https://upsidemax.xyz"):
             plan = arena.run(arena.parse(["plan"]))
-        self.assertEqual(plan["origin"], "https://dev.upsidemax.xyz")
+        self.assertEqual(plan["origin"], "https://api-dev.upsidemax.xyz")
         self.assertEqual(arena.run(self.args("join", "--phase", "formal", "--no-chat-lines"))["writes"], 0)
         self.assertFalse(self.state.exists())
         self.assertFalse(self.gateway.queries)
@@ -1245,7 +1262,7 @@ class ArenaTests(unittest.TestCase):
             reply.read1.side_effect = [b'{"type":"futureView","data":{"n":1}}', b""] * 5
             response = arena.run(arena.parse(["info", "--json", '{"type":"futureView","asset":"3"}']))
             self.assertEqual(response["data"]["data"], {"n": 1})
-            self.assertEqual(connect.call_args.args[0], "dev.upsidemax.xyz")
+            self.assertEqual(connect.call_args.args[0], "api-dev.upsidemax.xyz")
             self.assertEqual(conn.request.call_args.args[:2], ("POST", "/info"))
             wire = arena_api.Wire("dev")
             for kind in ("modify", "cancelAll", "updateLeverage", "futureAgentAction"):

@@ -19,7 +19,7 @@ metadata:
 
 # UpsideMAX WebSocket
 
-Subscribe to real-time market and account streams. Endpoint: `wss://upsidemax.xyz/ws` (Mainnet, default) or `wss://dev.upsidemax.xyz/ws` (Devnet). Protocol: a JSON subscribe protocol — `{method:"subscribe", subscription:{…}}`.
+Subscribe to real-time market and account streams. Endpoint: `wss://upsidemax.xyz/ws` (Mainnet, default) or `wss://api-dev.upsidemax.xyz/ws` (Devnet). Protocol: a JSON subscribe protocol — `{method:"subscribe", subscription:{…}}`.
 
 ## Intent Routing
 

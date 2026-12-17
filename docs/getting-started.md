@@ -21,7 +21,7 @@ Signing uses **EIP-712** with secp256k1 (same primitives as Ethereum), domain `{
 | Environment | Endpoint | chainId | |
 |---|---|---|---|
 | **Mainnet** (default) | `https://upsidemax.xyz` | `9788` | real funds |
-| Devnet | `https://dev.upsidemax.xyz` | `9767` | testing — set `UPSIDE_BASE_URL` |
+| Devnet | `https://api-dev.upsidemax.xyz` | `9767` | testing — set `UPSIDE_BASE_URL` |
 
 Registration needs an invitation code on Mainnet only. A new account starts with a zero balance and must be funded before it can trade.
 

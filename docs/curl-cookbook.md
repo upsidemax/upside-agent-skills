@@ -19,7 +19,7 @@ pip install eth-account eth-keys eth-utils 'eth-hash[pycryptodome]'
 
 ```bash
 export BASE=https://upsidemax.xyz          # Mainnet (default) — real funds, chainId 9788
-# export BASE=https://dev.upsidemax.xyz    # Devnet — chainId 9767
+# export BASE=https://api-dev.upsidemax.xyz    # Devnet — chainId 9767
 ```
 
 The signing helper picks the EIP-712 chainId from `$BASE` (Mainnet 9788, Devnet 9767).
@@ -111,7 +111,7 @@ For order and modify use [order instructions](../skills/upside-trading/reference
 If you have `websocat` installed:
 
 ```bash
-websocat -H 'User-Agent: websocat' wss://upsidemax.xyz/ws     # Devnet: wss://dev.upsidemax.xyz/ws
+websocat -H 'User-Agent: websocat' wss://upsidemax.xyz/ws     # Devnet: wss://api-dev.upsidemax.xyz/ws
 # then paste each subscribe line:
 {"method":"subscribe","subscription":{"type":"l2Book","asset":"1"}}
 ```

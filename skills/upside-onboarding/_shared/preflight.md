@@ -15,7 +15,7 @@ If any import fails:
 
 ## 2. Endpoint reachable
 
-Default is Mainnet (`https://upsidemax.xyz`, real funds); Devnet is `https://dev.upsidemax.xyz`. Tell the user which one you are about to use.
+Default is Mainnet (`https://upsidemax.xyz`, real funds); Devnet is `https://api-dev.upsidemax.xyz`. Tell the user which one you are about to use.
 
 ```bash
 curl -s -m 5 -X POST https://upsidemax.xyz/info \

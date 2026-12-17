@@ -6,7 +6,7 @@ A thin orchestration layer over examples/common.py. Each subcommand runs one
 self-contained flow end-to-end and prints a friendly, plain-language summary.
 Output is written for a person trying the product, not a debug log.
 
-Targets Devnet (https://dev.upsidemax.xyz, chainId 9767) by default. Set
+Targets Devnet (https://api-dev.upsidemax.xyz, chainId 9767) by default. Set
 UPSIDE_BASE_URL=https://upsidemax.xyz to run it on Mainnet (real funds). The
 other skills and examples default to Mainnet; this launcher alone defaults to
 Devnet. Registration needs an invitation code (UPSIDE_INVITE_CODE) on Mainnet; a
@@ -36,7 +36,7 @@ sys.path.insert(0, str(_EXAMPLES))
 
 # The test drive runs on Devnet unless UPSIDE_BASE_URL says otherwise. Set before
 # importing common, which reads it once.
-os.environ.setdefault("UPSIDE_BASE_URL", "https://dev.upsidemax.xyz")
+os.environ.setdefault("UPSIDE_BASE_URL", "https://api-dev.upsidemax.xyz")
 
 _DEPS = ["eth-account", "eth-keys", "eth-utils", "eth-hash[pycryptodome]", "requests", "websocket-client"]
 
@@ -61,7 +61,7 @@ try:
     import requests
     from eth_keys import keys
     from common import (
-        BASE_URL, DEVNET_BASE_URL, WS_URL, INVITE_CODE, FUNDING_HINT,
+        BASE_URL, DEVNET_BASE_URL, WS_URL, INVITE_CODE, FUNDING_HINT, api_url,
         new_wallet, send_exchange, single_status, info, register_account,
         get_balance, get_all_balances, format_amount, get_contract, configs,
     )
@@ -72,10 +72,13 @@ except ModuleNotFoundError as e:
 
 _HOST = BASE_URL.split("://", 1)[-1].split("/", 1)[0]
 SESSION = Path.home() / f".upside_test.{_HOST}.json"
-# Sessions saved before Mainnet were Devnet-only and live in the old file name.
-_LEGACY_SESSION = Path.home() / ".upside_test.json"
-if _HOST == "dev.upsidemax.xyz" and not SESSION.exists() and _LEGACY_SESSION.exists():
-    SESSION = _LEGACY_SESSION
+# Reuse existing Devnet wallets in place, including pre-Mainnet sessions.
+if BASE_URL == DEVNET_BASE_URL and not SESSION.exists():
+    for legacy_name in (".upside_test.dev.upsidemax.xyz.json", ".upside_test.json"):
+        legacy = Path.home() / legacy_name
+        if legacy.exists():
+            SESSION = legacy
+            break
 MD = 1  # market deployer used for trading
 
 
@@ -305,7 +308,7 @@ _MENU = [
 def cmd_menu():
     sess = load_session()
     print("=" * 62)
-    environment = {"upsidemax.xyz": "Mainnet — real funds", "dev.upsidemax.xyz": "Devnet"}.get(_HOST, _HOST)
+    environment = {"upsidemax.xyz": "Mainnet — real funds", "api-dev.upsidemax.xyz": "Devnet"}.get(_HOST, _HOST)
     print(f"UpsideMAX — Test Drive   ({environment})")
     print("=" * 62)
     print("A decentralized perpetual-futures exchange — try the whole flow in single")
@@ -670,7 +673,7 @@ def cmd_export(path=None):
     dest.write_text(
         f"USER_PRIVATE_KEY={sess['private_key']}\n"
         f"USER_ACCOUNT_ID={sess['account_id']}\n"
-        f"UPSIDE_BASE_URL={sess.get('base_url', BASE_URL)}\n")
+        f"UPSIDE_BASE_URL={api_url(sess.get('base_url', BASE_URL))}\n")
     dest.chmod(0o600)
     print(f"✓ Wrote {dest}")
     print("  The examples/ scripts now load this account via common.load_user_wallet().")

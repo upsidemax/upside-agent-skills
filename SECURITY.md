@@ -13,7 +13,7 @@ A Mainnet key controls real funds, so:
   `python3 examples/01_register.py`.
 - **Start small.** Try a flow with the smallest order size first; prefer a
   resting limit order away from the market over a market order.
-- **Use a separate key per environment.** Devnet (`https://dev.upsidemax.xyz`) is
+- **Use a separate key per environment.** Devnet (`https://api-dev.upsidemax.xyz`) is
   for testing; do not reuse a key that holds Mainnet funds there.
 
 ## What you must NOT do

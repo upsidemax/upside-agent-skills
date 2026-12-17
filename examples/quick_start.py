@@ -3,7 +3,7 @@
 quick_start.py — end-to-end demo of the full trading lifecycle.
 
 Targets Mainnet (https://upsidemax.xyz) by default — real funds. Set
-UPSIDE_BASE_URL=https://dev.upsidemax.xyz to run it on Devnet.
+UPSIDE_BASE_URL=https://api-dev.upsidemax.xyz to run it on Devnet.
 
 Flow:
   1. Load your wallet from `.env`, or generate one, register it (invitation

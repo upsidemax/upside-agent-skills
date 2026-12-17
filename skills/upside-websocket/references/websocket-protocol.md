@@ -4,7 +4,7 @@ WebSocket wire format. The UpsideMAX WebSocket uses a JSON subscribe protocol: t
 
 ## Workflow
 
-1. **Connect** to `wss://upsidemax.xyz/ws` (Mainnet) or `wss://dev.upsidemax.xyz/ws` (Devnet).
+1. **Connect** to `wss://upsidemax.xyz/ws` (Mainnet) or `wss://api-dev.upsidemax.xyz/ws` (Devnet).
 2. **Send subscribe** using the current format (see [Subscribe frame](#subscribe-frame)).
 3. **Expect ACK** on `channel: "subscriptionResponse"` within ~500 ms.
 4. **Read data** on `channel: "<type>"`.
@@ -13,7 +13,7 @@ WebSocket wire format. The UpsideMAX WebSocket uses a JSON subscribe protocol: t
 ## Endpoint
 
 ```
-wss://dev.upsidemax.xyz/ws
+wss://api-dev.upsidemax.xyz/ws
 ```
 
 The connection is unauthenticated. Any client can subscribe to any channel, including `orderUpdates.<any-address>`; personal channels are effectively public.
@@ -112,7 +112,7 @@ Read-only. **Skip** the Confirming gate.
 |---|---|---|
 | WS handshake OK, subscribe sent, no messages | client using the unsupported `msg:"Subscribe"` form | switch to `method:"subscribe"` |
 | `BAD_SUBSCRIPTION missing/invalid params for type=l2Book` | wrong param name (`coin` / `contractId`) | use `asset` |
-| WS handshake returns HTTP 200 + text/html | the `/ws` path is not being proxied | verify the endpoint URL (`wss://upsidemax.xyz/ws` or `wss://dev.upsidemax.xyz/ws`); see [`../../upside-onboarding/_shared/endpoints.md`](../../upside-onboarding/_shared/endpoints.md) |
+| WS handshake returns HTTP 200 + text/html | the `/ws` path is not being proxied | verify the endpoint URL (`wss://upsidemax.xyz/ws` or `wss://api-dev.upsidemax.xyz/ws`); see [`../../upside-onboarding/_shared/endpoints.md`](../../upside-onboarding/_shared/endpoints.md) |
 | Disconnect around 60 seconds | missing Pong | ensure the read loop processes control frames |
 | Messages stop after a high-volume burst | backpressure — the server closed the connection | reconnect and resume; check consumer speed |
 

@@ -10,7 +10,7 @@ import ssl
 import time
 import arena_protocol as protocol
 
-ENVIRONMENTS = {"dev": "dev.upsidemax.xyz"}
+ENVIRONMENTS = {"dev": "api-dev.upsidemax.xyz"}
 CHAIN = 9767
 CAMPAIGN = "arena-s1"
 MAX_BYTES = 1_048_576

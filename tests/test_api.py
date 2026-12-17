@@ -1,7 +1,9 @@
 """Offline checks. Never use a saved wallet or submit a request."""
 import importlib
 import json
+import os
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -26,6 +28,38 @@ def receipt(item):
 
 
 class ApiTests(unittest.TestCase):
+    def test_devnet_hosts_and_legacy_settings(self):
+        api = "https://api-dev.upsidemax.xyz"
+        old = "https://dev.upsidemax.xyz"
+        for url in (old, api):
+            self.assertEqual(eip712.chain_id_for(url), 9767)
+            with patch("common.requests.post") as post:
+                for path in ("/info", "/exchange"):
+                    common._post(path, {}, base=url)
+                    self.assertEqual(post.call_args.args[0], api + path)
+        self.assertEqual(eip712.chain_id_for("https://upsidemax.xyz"), 9788)
+        with self.assertRaises(ValueError):
+            eip712.chain_id_for(old + ".invalid")
+        self.assertEqual(common.api_url(old + ".invalid"), old + ".invalid")
+
+        with tempfile.TemporaryDirectory() as home:
+            previous = Path(home) / ".upside_test.dev.upsidemax.xyz.json"
+            previous.touch()
+            for settings in ({}, {"UPSIDE_BASE_URL": old + "/", "UPSIDE_WS_URL": "wss://dev.upsidemax.xyz/ws"},
+                             {"UPSIDE_BASE_URL": "https://upsidemax.xyz"}):
+                with patch.dict(os.environ, dict(settings, HOME=home), clear=True), patch.dict(sys.modules):
+                    for module in ("common", "play"):
+                        sys.modules.pop(module, None)
+                    launcher = importlib.import_module("play")
+                    network = sys.modules["common"]
+                    if settings.get("UPSIDE_BASE_URL") == "https://upsidemax.xyz":
+                        self.assertEqual(launcher.SESSION.name, ".upside_test.upsidemax.xyz.json")
+                        self.assertEqual((network.CHAIN_ID, launcher.WS_URL), (9788, "wss://upsidemax.xyz/ws"))
+                    else:
+                        self.assertEqual(launcher.SESSION, previous)
+                        self.assertEqual(launcher.BASE_URL, api)
+                        self.assertEqual((network.CHAIN_ID, launcher.WS_URL), (9767, "wss://api-dev.upsidemax.xyz/ws"))
+
     def test_typed_schemas(self):
         # Compare with eth-account's independent EIP-712 encoder.
         for chain, label in [(9767, "Testnet"), (9788, "Mainnet")]:

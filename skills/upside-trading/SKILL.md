@@ -19,7 +19,7 @@ metadata:
 
 # UpsideMAX Trading
 
-Query market state, place/cancel/modify orders on UpsideMAX — **Mainnet** (`https://upsidemax.xyz`, real funds) by default, or Devnet (`https://dev.upsidemax.xyz`) via `UPSIDE_BASE_URL`. State the environment before the first order. Assumes the user already has MO=1 balance (see [`../upside-onboarding/SKILL.md`](../upside-onboarding/SKILL.md) if not).
+Query market state, place/cancel/modify orders on UpsideMAX — **Mainnet** (`https://upsidemax.xyz`, real funds) by default, or Devnet (`https://api-dev.upsidemax.xyz`) via `UPSIDE_BASE_URL`. State the environment before the first order. Assumes the user already has MO=1 balance (see [`../upside-onboarding/SKILL.md`](../upside-onboarding/SKILL.md) if not).
 
 ## Intent Routing
 

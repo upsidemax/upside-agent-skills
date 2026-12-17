@@ -6,17 +6,18 @@ balances) — it adds no new protocol logic. Run from the repo root.
 
 ## Session wallet
 
-The launcher defaults to **Devnet** (`https://dev.upsidemax.xyz`); set
+The launcher defaults to **Devnet** (`https://api-dev.upsidemax.xyz`); set
 `UPSIDE_BASE_URL=https://upsidemax.xyz` for Mainnet.
 
 State lives in `~/.upside_test.<host>.json` — one file per environment
-(`~/.upside_test.dev.upsidemax.xyz.json` for Devnet,
+(`~/.upside_test.api-dev.upsidemax.xyz.json` for Devnet,
 `~/.upside_test.upsidemax.xyz.json` for Mainnet), mode 600:
 
 ```json
-{ "private_key": "0x…", "address": "0x…", "account_id": "284", "base_url": "https://dev.upsidemax.xyz" }
+{ "private_key": "0x…", "address": "0x…", "account_id": "284", "base_url": "https://api-dev.upsidemax.xyz" }
 ```
 
+- Devnet reuses an existing `~/.upside_test.dev.upsidemax.xyz.json` or pre-Mainnet `~/.upside_test.json` if the new file is absent. Requests still use the API host.
 - Written by `register` / `order` / `full` (any flow that needs an account).
 - Read by `status` / `positions` / `orders` / `cancel`.
 - `reset` moves it to a timestamped backup next to it — a key is never deleted.

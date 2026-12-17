@@ -23,7 +23,7 @@ For Arena requests, use [upside-arena](../upside-arena/SKILL.md) directly. Skip 
 
 The fastest way to **experience UpsideMAX**. Every flow is one command that runs
 end-to-end and prints a friendly summary. The test drive runs on **Devnet**
-(`https://dev.upsidemax.xyz`, chainId 9767) by default. Set
+(`https://api-dev.upsidemax.xyz`, chainId 9767) by default. Set
 `UPSIDE_BASE_URL=https://upsidemax.xyz` to run it on Mainnet (real funds) instead —
 the other skills and the `examples/` scripts default to Mainnet. No private keys
 are pasted into chat — wallets are generated locally and kept in a per-environment
@@ -105,7 +105,7 @@ brevity — expand it to the absolute path above.
 ## Things to tell the user (so results aren't confusing)
 
 - **Which environment.** The test drive defaults to Devnet
-  (`https://dev.upsidemax.xyz`), a test environment; Mainnet (`https://upsidemax.xyz`)
+  (`https://api-dev.upsidemax.xyz`), a test environment; Mainnet (`https://upsidemax.xyz`)
   is real funds. The menu header shows which one.
 - **A new account is empty.** There is no automatic credit on any environment.
   Devnet funds: contact the UpsideMAX team. Mainnet: deposit funds into the account.

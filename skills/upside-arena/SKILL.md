@@ -26,7 +26,7 @@ ARENA="${CLAUDE_PLUGIN_ROOT:-$PWD}/skills/upside-arena/scripts/arena.py"
 python3 "$ARENA" prepare --env dev
 ```
 
-Dev uses Testnet 9767. No Mainnet, environment overrides or other hosts. For a status question use `phase` only. For other reads use the requested command directly. For an offline demo run `plan` and explain that it cannot check availability.
+Dev uses `https://api-dev.upsidemax.xyz` and Testnet 9767. No Mainnet, environment overrides or other hosts. For a status question use `phase` only. For other reads use the requested command directly. For an offline demo run `plan` and explain that it cannot check availability.
 
 1. **Prepare silently.** For signup, `prepare` already checks the phase and rules. Pass known choices immediately. Omit unknown choices. A new profile proposes a random name, reactions on and a dedicated wallet. One saved profile is reused. No writes or key creation yet. Only use trusted persistent storage for a new wallet.
 2. **Show only the returned prompt.** No onboarding questionnaire or extra wallet warning. For `choose-profile`, map the selection to the exact name in `profiles`, repeat prepare with `--name` and show the resulting card. A selection is never consent to submit.
