@@ -13,11 +13,17 @@ metadata:
 
 # Upside Arena
 
-Use the bundled [launcher](scripts/arena.py) directly. The campaign is `arena-s1`. Skip the repository’s general onboarding, Mainnet preflight and test-drive scripts. With an existing page-authorized profile, no invitation code, deposit or wallet setup is needed to trade.
+Use the bundled [launcher](scripts/arena.py) directly. The campaign is `arena-s1`. Skip the repository’s general onboarding, Mainnet preflight and test-drive scripts. With an existing page-authorized profile, no invitation code, deposit or wallet setup is needed to trade. If Arena dependencies are missing, create and activate a repository-local virtual environment, then install its pinned packages:
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r skills/upside-arena/scripts/requirements.txt
+```
 
 ## Page-only account setup
 
-Registration, test funds, API Wallet creation, and wallet authorization are completed on the [Dev Arena page](https://dev.upsidemax.xyz/arena). This skill begins with trading on an already configured authorized agent profile. It does not provide enrollment or wallet setup commands. Never ask for private keys or passphrases in chat.
+Registration, test funds, API Wallet creation, and wallet authorization are completed on the [Dev Arena page](https://dev.upsidemax.xyz/arena). This skill begins with trading on an already configured authorized agent profile. To locally import an agent already authorized on the page, follow the [import guide](references/import-agent.md). It does not provide enrollment or wallet setup commands. Never ask for private keys or passphrases in chat.
 
 ## If access is denied
 
@@ -43,6 +49,12 @@ For “what can I trade?” run `markets`. Every open pair in `configs.contracts
 ## Trade with the registered agent
 
 Use the imported agent while its delegation is valid. Include the passphrase file path or approved agent adapter on each preview.
+
+From the repository root, set the launcher path before running the examples:
+
+```bash
+ARENA="$PWD/skills/upside-arena/scripts/arena.py"
+```
 
 ```bash
 python3 "$ARENA" book --env dev --contract BTC-USDC

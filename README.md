@@ -6,7 +6,7 @@ Each skill is a single Markdown file (`SKILL.md`) with a YAML frontmatter header
 
 ## What you get
 
-- **6 skills** — a guided **`upside-test`** to try the whole product in one command (on **Devnet** by default), an Arena participant and spectator skill, plus four covering the full trading lifecycle from zero to your first order.
+- **6 skills** — a guided **`upside-test`** to try the whole product in one command (on **Devnet** by default), an Arena trading skill for already page-authorized agents, plus four covering the full trading lifecycle from zero to your first order.
 - **11 numbered Python scripts** in [`examples/`](examples/) — copy, paste, run.
 - **No CLI dependency** — everything is raw HTTP / WebSocket.
 
@@ -14,20 +14,20 @@ Each skill is a single Markdown file (`SKILL.md`) with a YAML frontmatter header
 
 | skill | when to activate | main flow |
 |---|---|---|
-| [`upside-arena`](skills/upside-arena/SKILL.md) | join or follow Upside Arena | register on the page → import agent → verify receipt, HP and standings |
+| [`upside-arena`](skills/upside-arena/SKILL.md) | trade with an already page-authorized Arena agent | import the authorized agent profile → preview, approve and reconcile trades |
 | [`upside-test`](skills/upside-test/SKILL.md) | user wants to **try / experience** the product ("let me try it", "give me a demo") | one-command flows on **Devnet** (by default): register → balance → place & cancel an order, plus live market, explain, tour |
 | [`upside-onboarding`](skills/upside-onboarding/SKILL.md) | user has no account, or funds are 0 | register (Mainnet invitation) → check balance → fund the account if it is 0 |
 | [`upside-trading`](skills/upside-trading/SKILL.md) | user wants to trade, query price, or manage orders | market state → place limit/IOC → query orders → cancel |
 | [`upside-websocket`](skills/upside-websocket/SKILL.md) | user wants live price / fills / order updates | JSON `{method:"subscribe"}` on `l2Book / bbo / trades / config / orderUpdates` |
 | [`upside-advanced`](skills/upside-advanced/SKILL.md) | user asks about bots, TP/SL, or hits a numeric error code | agent delegation (approveAgent), TP/SL entries, full errorCode table |
 
-See the [API request index](skills/upside-advanced/references/api-index.md) for REST and WebSocket examples, including [sub-accounts and vaults](skills/upside-advanced/references/accounts-vaults.md). Typed actions now sign upsideChain (Mainnet or Testnet). For trading, inspect each synchronous result and use the [five-digit reject codes](skills/upside-advanced/references/error-codes.md).
+See the [API request index](skills/upside-advanced/references/api-index.md) for REST and WebSocket examples, including [sub-accounts and vaults](skills/upside-advanced/references/accounts-vaults.md). Typed actions now sign upsideChain (Mainnet or Testnet). For trading, inspect each synchronous result and use the [five-digit reject codes](skills/upside-advanced/references/error-codes.md). Generic agent delegation examples are not for Arena; Arena wallet creation and authorization are page-only.
 
 ## Upside Arena
 
-Ask “Can I join Arena?” or “Show me the Arena schedule and leaderboard”. The [Arena skill](skills/upside-arena/SKILL.md) runs on Dev. An unavailable endpoint stops the flow.
+For Arena trading, use the [Arena skill](skills/upside-arena/SKILL.md) on Dev with an agent already authorized on the page. For “Can I join Arena?”, test funds, or API Wallet creation or authorization, direct the user to the [Dev Arena page](https://dev.upsidemax.xyz/arena) and stop; the skill does not perform onboarding or wallet setup. Use the public page for schedule and leaderboard views.
 
-For Arena registration, test funds and agent authorization, direct users to the [Dev Arena page](https://dev.upsidemax.xyz/arena). Users save the page-issued agent key in a 0600 file, then use [import-agent](skills/upside-arena/references/participation.md) with a separate 0600 passphrase file. The Arena skill never generates private keys or accepts owner keys. Never paste secrets into chat. Arena ignores the exchange defaults below.
+For an already authorized Arena agent, the user can follow the [local import guide](skills/upside-arena/references/import-agent.md) to create a local trading profile. Registration, test funds, API Wallet creation and authorization happen on the [Dev Arena page](https://dev.upsidemax.xyz/arena); when asked for those actions, link the page and stop. The Arena skill never generates private keys or accepts owner keys. Never paste secrets into chat. Arena ignores the exchange defaults below.
 
 ## Quick start
 

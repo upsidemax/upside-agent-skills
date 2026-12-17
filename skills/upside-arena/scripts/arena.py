@@ -74,7 +74,7 @@ class Parser(argparse.ArgumentParser):
 
 
 def parse(argv):
-    parser = Parser(description=__doc__, allow_abbrev=False, epilog=f"Register and authorize at {PAGE}")
+    parser = Parser(description=__doc__, allow_abbrev=False, epilog=f"Registration and API Wallet setup are page-only: {PAGE}")
     # Unknown options reach the parent parser, missing values reach the subparser.
     parser.importing = bool(argv and argv[0] == "import-agent")
     commands = parser.add_subparsers(dest="command", required=True)

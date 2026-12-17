@@ -1,5 +1,7 @@
 # Agent delegation
 
+This is a generic exchange workflow, not an Arena workflow. Do not use this script or its `approveAgent` action to create or authorize an Arena API Wallet; those steps are page-only at the [Dev Arena page](https://dev.upsidemax.xyz/arena). Arena trading uses an agent already authorized there.
+
 ## Workflow
 
 1. Use accountByAddress to verify a registered user master. Read `{"type":"userAgents","accountId":"5"}` and subAccounts. Check existing bindings, expirations and names.

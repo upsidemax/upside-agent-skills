@@ -24,7 +24,9 @@ Each has a YAML frontmatter `description` field that lists the trigger phrases. 
 
 | user says … | route to |
 |---|---|
-| "Arena" / "event registration" / "campaign test funds" / "Arena order" / "leaderboard" / "CHAT LOG" | `upside-arena` first, including requests to try, register for or trade in Arena |
+| "Arena order" / "trade with my Arena agent" | `upside-arena` for an agent already authorized on the Arena page |
+| "Arena registration" / "campaign test funds" / "create or authorize an API Wallet" | Send the [Dev Arena page](https://dev.upsidemax.xyz/arena) link and stop; do not invoke generic registration, test-fund or delegation scripts |
+| "Arena leaderboard" / "schedule" | Public Arena page; the Arena skill is trading-only |
 | "try it" / "let me experience it" / "demo" / "just show me" | `upside-test` (runs a full guided flow) |
 | "create an account" / "sign me up" / "register" / "I want to trade but have no account" | `upside-onboarding` |
 | "buy X" / "sell Y" / "place a limit order" / "cancel my order" / "check my orders" / "what's the BTC price" | `upside-trading` |
@@ -32,7 +34,7 @@ Each has a YAML frontmatter `description` field that lists the trigger phrases. 
 | "subAccounts" / "vaults" / "chain queries" | `upside-advanced` |
 | "give my bot permission to trade" / "TP/SL" / "stop loss" / "what does errorCode 10021 mean" | `upside-advanced` |
 
-For Arena registration, test funds and agent authorization, direct users to the [Dev Arena page](https://dev.upsidemax.xyz/arena). Users save the page-issued agent key in a 0600 file, then use [import-agent](skills/upside-arena/references/participation.md) with a separate 0600 passphrase file. The Arena skill never generates private keys or accepts owner keys. Never paste secrets into chat. For Arena trades use the same launcher and the saved agent on Dev only. Follow the general [order and modify](skills/upside-trading/references/place-order.md), [cancel](skills/upside-trading/references/cancel-order.md), [TP/SL](skills/upside-advanced/references/tpsl.md) and [leverage](skills/upside-trading/references/place-order.md#updateleverage) formats. Use [Arena previews](skills/upside-arena/references/orders.md) and submit the unchanged command after approval. The launcher provides no main-wallet funds commands. Skip the generic preflight, onboarding and test drive below. Never fall back to another environment if the route is unavailable.
+For Arena registration, test funds and API Wallet creation or authorization, direct users to the [Dev Arena page](https://dev.upsidemax.xyz/arena) and stop. Do not run generic registration, test-fund or delegation scripts for Arena. For Arena trades use the launcher only with a page-authorized agent on Dev. Follow the [local import guide](skills/upside-arena/references/import-agent.md), general [order and modify](skills/upside-trading/references/place-order.md), [cancel](skills/upside-trading/references/cancel-order.md), [TP/SL](skills/upside-advanced/references/tpsl.md) and [leverage](skills/upside-trading/references/place-order.md#updateleverage) formats. Use [Arena previews](skills/upside-arena/references/orders.md) and submit the unchanged command after approval. The generic [agent delegation example](examples/08_agent_delegation.py) is not for Arena. The launcher provides no main-wallet funds commands. Skip the generic preflight, onboarding and test drive below. Never fall back to another environment if the route is unavailable.
 
 For other requests, if the request spans multiple skills, run onboarding first (it's the prerequisite) and then the target skill.
 
