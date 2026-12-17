@@ -1,5 +1,6 @@
 """No network, user wallets, or real gateway writes."""
 
+import io
 import json
 import os
 from pathlib import Path
@@ -1011,6 +1012,52 @@ class ArenaTests(unittest.TestCase):
         self.assertNotIn("ciphertext", vault.load("vault.json"))
         with self.assertRaisesRegex(arena.Rejected, "profile-already-exists"):
             self.import_agent()
+
+    def test_import_argument_guidance_never_echoes_input(self):
+        marker = "DO_NOT_ECHO"
+        for args, reason in (
+            (["--name", marker], "agent-key-file-required"),
+            (["--env-file"], "invalid-import-arguments"),
+            (["--env-file", marker, "--agent-address", marker], "invalid-import-arguments"),
+            (["--env-file", marker, "--private-key", marker], "invalid-import-arguments"),
+            (["--agent-address", marker], "invalid_address"),
+        ):
+            with self.subTest(args=args), patch("sys.argv", ["arena.py", "import-agent", *args]), \
+                    patch("sys.stderr", new_callable=io.StringIO) as err, \
+                    patch("sys.stdout", new_callable=io.StringIO) as out:
+                if reason == "invalid_address":
+                    self.assertEqual(arena.main(), 1)
+                else:
+                    with self.assertRaises(SystemExit) as stopped:
+                        arena.main()
+                    self.assertEqual(stopped.exception.code, 2)
+                text = err.getvalue() + out.getvalue()
+                self.assertNotIn(marker, text)
+                error = json.loads(text)
+                self.assertEqual(error["reason"], reason)
+                for phrase in (arena.PAGE, "Register and authorize", "0600", "--env-file",
+                               "chat", "command line", "--agent-address", "--wallet-command"):
+                    self.assertIn(phrase, error["next"])
+        with patch("sys.stdout", new_callable=io.StringIO) as out, self.assertRaises(SystemExit) as stopped:
+            arena.parse(["import-agent", "--help"])
+        self.assertEqual(stopped.exception.code, 0)
+        self.assertIn(arena.PAGE, out.getvalue())
+        self.assertFalse(self.gateway.queries)
+
+    def test_unregistered_or_agent_address_points_to_connected_wallet(self):
+        for command in ("binding", "orders", "fills"):
+            for address in ("0x" + "2" * 40, self.gateway.agent):
+                with self.subTest(command=command), patch("sys.argv", ["arena.py", command, "--address", address]), \
+                        patch("sys.stdout", new_callable=io.StringIO) as out:
+                    self.assertEqual(arena.main(), 1)
+                    self.assertNotIn(address, out.getvalue())
+                    error = json.loads(out.getvalue())
+                    self.assertEqual(error["reason"], "not-user-main")
+                    self.assertIn("not registered on Upside", error["next"])
+                    self.assertIn("main account", error["next"])
+                    self.assertIn("wallet address connected", error["next"])
+                    self.assertIn(arena.PAGE, error["next"])
+        self.assertFalse(self.gateway.writes)
 
     def test_removed_commands_and_secret_arguments(self):
         for cmd in ("prepare", "join", "settings", "observe", "renew"):

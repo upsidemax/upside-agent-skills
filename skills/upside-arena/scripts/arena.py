@@ -52,16 +52,28 @@ TRADING = ("book", "orders", "fills", *TRADE_WRITES)
 
 
 PAGE = "https://dev.upsidemax.xyz/arena"
+IMPORT_GUIDE = (
+    f"Register and authorize your agent at {PAGE}. Save the agent private key from the page "
+    "as ARENA_AGENT_KEY in a 0600 file and import with --env-file. Never paste a private key "
+    "into chat or the command line. For an external signer, import with --agent-address "
+    "and use --wallet-command when trading."
+)
 
 
 class Parser(argparse.ArgumentParser):
+    importing = False
+
     def error(self, message):
         # argparse otherwise echoes unrecognized arguments, including accidental key input.
+        if self.importing:
+            self.exit(2, json.dumps({"ok": False, "reason": "invalid-import-arguments", "next": IMPORT_GUIDE}) + "\n")
         self.exit(2, "Invalid arguments. Use --help. Never pass keys on the command line.\n")
 
 
 def parse(argv):
-    parser = Parser(description=__doc__, allow_abbrev=False)
+    parser = Parser(description=__doc__, allow_abbrev=False, epilog=f"Register and authorize at {PAGE}")
+    # Unknown options reach the parent parser, missing values reach the subparser.
+    parser.importing = bool(argv and argv[0] == "import-agent")
     commands = parser.add_subparsers(dest="command", required=True)
     for command in [
         *VIEWS,
@@ -128,10 +140,14 @@ def parse(argv):
         if signed or command == "import-agent":
             p.add_argument("--passphrase-file", help="Separate 0600 passphrase file for encrypted agent storage")
         if command == "import-agent":
-            source = p.add_mutually_exclusive_group(required=True)
+            p.importing = True
+            p.description = IMPORT_GUIDE
+            source = p.add_mutually_exclusive_group()
             source.add_argument("--env-file", help="0600 file with only ARENA_AGENT_KEY")
             source.add_argument("--agent-address", help="Public agent address for an external adapter")
     a = parser.parse_args(argv)
+    if a.command == "import-agent" and not (a.env_file or a.agent_address):
+        parser.exit(2, json.dumps({"ok": False, "reason": "agent-key-file-required", "next": IMPORT_GUIDE}) + "\n")
     if getattr(a, "address", None):
         a.address = protocol._address(a.address)
     if getattr(a, "agent_address", None):
@@ -440,6 +456,18 @@ def main():
             error["next"] = (
                 "Request the minimum needed access in this agent. Resume the same preview after approval. If a write may have been sent, check its receipt first."
             )
+        elif a is None and sys.argv[1:2] == ["import-agent"]:
+            error["next"] = IMPORT_GUIDE
+        elif reason == "not-user-main":
+            error["next"] = (
+                "This address is not registered on Upside or is not a main account. "
+                f"Check the wallet address connected when registering at {PAGE}."
+            )
+        elif reason in ("invalid_address", "zero_address"):
+            error["next"] = (
+                f"Check the public address. Use the wallet connected at {PAGE} for --address "
+                "and the authorized agent for --agent-address."
+            )
         elif reason == "legacy-profile":
             error["next"] = (
                 f"Legacy profile left untouched. Back up the entire profile and any separate unlock file "
@@ -453,7 +481,7 @@ def main():
         elif reason in ("agent-expired-review-required", "agent-unbound-review-required"):
             error["next"] = f"Reauthorize the agent on the Arena page: {PAGE}. Import the authorized agent under a fresh name."
         elif reason in ("owner-key-not-supported", "use-agent-file-only", "invalid-agent-file", "unsafe-local-file"):
-            error["next"] = "Use only ARENA_AGENT_KEY in a private 0600 file. Never supply owner keys or paste secrets into chat."
+            error["next"] = "Never supply owner keys. " + IMPORT_GUIDE
         elif reason in ("passphrase-file-required", "invalid-passphrase-file"):
             error["next"] = "Use a separate 0600 passphrase file (12+ characters) with --passphrase-file."
         elif reason == "profile-already-exists":

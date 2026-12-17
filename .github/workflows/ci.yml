@@ -49,6 +49,8 @@ jobs:
           exit $fail
       - name: Run offline API tests
         run: |
-          python3 -m pip install eth-account eth-keys eth-utils 'eth-hash[pycryptodome]' requests websocket-client
+          python3 -m pip install -c skills/upside-arena/scripts/requirements.txt \
+            eth-account==0.13.7 eth-keyfile==0.8.1 eth-keys eth-utils 'eth-hash[pycryptodome]' requests websocket-client
           python3 -m pip install -r skills/upside-arena/scripts/requirements.txt
+          python3 -m pip check
           python3 -m unittest discover -s tests
