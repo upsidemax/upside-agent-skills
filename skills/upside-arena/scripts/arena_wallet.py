@@ -1,4 +1,4 @@
-"""Local profile storage and owner-controlled signing for Arena."""
+"""Local profile storage and agent-only signing for Arena."""
 
 from contextlib import contextmanager
 import fcntl
@@ -15,29 +15,45 @@ import stat
 import subprocess
 import time
 
-# Observation never imports a signing dependency or unlocks the vault.
+# Public metadata access never imports a signing dependency or unlocks the vault.
 import arena_protocol as protocol
 
 from arena_api import CAMPAIGN, CHAIN, ENVIRONMENTS, Rejected, canonical, check_agent_action, need, profile_root
 
 
 def private_read(path, limit=65536):
+    def checked(s):
+        need(
+            stat.S_ISREG(s.st_mode) and s.st_uid == os.getuid() and s.st_nlink == 1
+            and stat.S_IMODE(s.st_mode) == 0o600 and s.st_size <= limit,
+            "unsafe-local-file",
+        )
+        return s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns
+
     path = Path(path)
-    s = path.lstat()
-    need(
-        stat.S_ISREG(s.st_mode)
-        and s.st_uid == os.getuid()
-        and s.st_nlink == 1
-        and stat.S_IMODE(s.st_mode) == 0o600,
-        "unsafe-local-file",
-    )
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
-    with os.fdopen(fd, "rb") as f:
-        t = os.fstat(f.fileno())
-        need((s.st_dev, s.st_ino) == (t.st_dev, t.st_ino) and t.st_size <= limit, "local-file-changed")
-        data = f.read(limit + 1)
-        need(len(data) <= limit, "local-file-too-large")
-        return data
+    need(path.name and ".." not in path.parts, "unsafe-local-file")
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    directory = os.open(path.anchor or ".", flags | os.O_DIRECTORY)
+    try:
+        for part in path.parent.parts:
+            if part == path.anchor:
+                continue
+            child = os.open(part, flags | os.O_DIRECTORY, dir_fd=directory)
+            os.close(directory)
+            directory = child
+        before = checked(os.stat(path.name, dir_fd=directory, follow_symlinks=False))
+        fd = os.open(path.name, flags, dir_fd=directory)
+        with os.fdopen(fd, "rb") as f:
+            need(checked(os.fstat(fd)) == before, "local-file-changed")
+            data = f.read(limit + 1)
+            need(len(data) == before[2] and checked(os.fstat(fd)) == before, "local-file-changed")
+            need(checked(os.stat(path.name, dir_fd=directory, follow_symlinks=False)) == before,
+                 "local-file-changed")
+            return data
+    except OSError:
+        raise Rejected("unsafe-local-file") from None
+    finally:
+        os.close(directory)
 
 
 @contextmanager
@@ -70,11 +86,8 @@ class Vault:
     def has(self, name):
         return (self.path / name).exists()
 
-    def save(self, name, value, *, replace_entry=False):
-        # Only the locked enrollment path can transition an entry marker.
-        if replace_entry:
-            need(name in ("sent-entry-formal.json", "sent-entry-test.json"), "invalid-entry-marker")
-        self._save(name, value, replace_entry)
+    def save(self, name, value):
+        self._save(name, value, False)
 
     def reserve_nonce(self, address, timestamp):
         """Lock order: profile, then local environment/chain/signer."""
@@ -179,66 +192,67 @@ class Vault:
             )
             self.save("scope.json", expected)
 
-    def local_password(self, *, create=False):
-        """A dedicated test wallet may opt into same-user unlock on a persistent host."""
-        root = Path.home() / ".config/upside-arena/unlock"
-        if not self.has("unlock.json"):
-            need(create and not self.has("vault.json"), "owner-passphrase-file-required")
-            store = Vault(root)
-            name = secrets.token_hex(16) + ".json"
-            store.save(name, {"password": secrets.token_urlsafe(32)})
-            self.save("unlock.json", {"file": name})
-        name = self.load("unlock.json").get("file")
-        need(
-            isinstance(name, str) and re.fullmatch(r"[0-9a-f]{32}\.json", name), "invalid-unlock-reference"
-        )
-        need((root / name).is_file(), "restore-original-unlock-file")
-        return Vault(root).load(name)["password"]
+    def check_version(self):
+        # Old profiles may hold both owner and agent material. Never unlock or replace them.
+        need(not any(self.path.glob("intent-*.json")) and not self.has("unlock.json"), "legacy-profile")
+        if self.has("vault.json"):
+            need(self.load("vault.json").get("version") == 2, "legacy-profile")
 
-    def encrypt(self, secret, password):
+    def profile(self):
+        self.check_version()
+        self.scope("dev", readonly=True)
+        need(self.has("vault.json"), "saved-entry-not-found")
+        return self.load("vault.json")["profile"]
+
+    def store_agent(self, profile, secret, password):
         from cryptography.hazmat.primitives.ciphers.aead import AESGCM
         from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
 
-        need(len(password) >= 12, "passphrase-at-least-12-characters")
-        salt = secrets.token_bytes(16)
-        nonce = secrets.token_bytes(12)
-        key = Scrypt(salt=salt, length=32, n=16384, r=8, p=1).derive(password.encode())
-        cipher = AESGCM(key).encrypt(nonce, canonical(secret), b"upside-arena-v1")
-        self.save(
-            "vault.json",
-            {"version": 1, "salt": salt.hex(), "nonce": nonce.hex(), "ciphertext": cipher.hex()},
-        )
+        record = {"version": 2, "profile": profile}
+        if secret is not None:
+            salt = secrets.token_bytes(16)
+            nonce = secrets.token_bytes(12)
+            key = Scrypt(salt=salt, length=32, n=16384, r=8, p=1).derive(password.encode())
+            cipher = AESGCM(key).encrypt(nonce, bytes.fromhex(secret), canonical(profile))
+            record.update(salt=salt.hex(), nonce=nonce.hex(), ciphertext=cipher.hex())
+        self.save("vault.json", record)
 
     def decrypt(self, password):
         from cryptography.hazmat.primitives.ciphers.aead import AESGCM
         from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
 
         x = self.load("vault.json")
-        need(x.get("version") == 1, "unsupported-vault")
+        need(x.get("version") == 2, "legacy-profile")
+        need("ciphertext" in x, "agent-adapter-required")
         try:
-            key = Scrypt(salt=bytes.fromhex(x["salt"]), length=32, n=16384, r=8, p=1).derive(
-                password.encode()
-            )
-            raw = AESGCM(key).decrypt(
-                bytes.fromhex(x["nonce"]), bytes.fromhex(x["ciphertext"]), b"upside-arena-v1"
-            )
-            return json.loads(raw)
+            key = Scrypt(salt=bytes.fromhex(x["salt"]), length=32, n=16384, r=8, p=1).derive(password.encode())
+            return AESGCM(key).decrypt(
+                bytes.fromhex(x["nonce"]), bytes.fromhex(x["ciphertext"]), canonical(x["profile"])
+            ).hex()
         except Exception:
             raise Rejected("vault-unlock-failed") from None
 
 
+def vault_password(path):
+    need(path, "passphrase-file-required")
+    try:
+        password = private_read(path, 4096).decode().rstrip("\r\n")
+    except (OSError, UnicodeError):
+        raise Rejected("invalid-passphrase-file") from None
+    need(len(password) >= 12 and "\n" not in password and "\r" not in password, "invalid-passphrase-file")
+    need("ARENA_AGENT_KEY=" not in password and "ARENA_OWNER_KEY=" not in password, "invalid-passphrase-file")
+    return password
+
+
 def local_env(path):
-    # Not shell syntax: never source/eval/expand this file. No inherited env secrets.
-    out = {}
-    for line in private_read(path, 16384).decode().splitlines():
-        if not line.strip() or line.lstrip().startswith("#"):
-            continue
-        k, sep, v = line.partition("=")
-        need(sep and k in {"ARENA_OWNER_KEY", "ARENA_AGENT_KEY"} and k not in out, "invalid-env-file")
-        need(re.fullmatch(r"(0x)?[0-9a-fA-F]{64}", v) is not None, "invalid-env-key")
-        out[k] = v.removeprefix("0x")
-    need("ARENA_OWNER_KEY" in out, "owner-key-required")
-    return out
+    raw = private_read(path, 16384)
+    need(b"ARENA_OWNER_KEY" not in raw, "owner-key-not-supported")
+    match = re.fullmatch(rb"ARENA_AGENT_KEY=0x([0-9a-fA-F]{64})(?:\r?\n)?", raw)
+    need(match, "invalid-agent-file")
+    from eth_keys.constants import SECPK1_N
+
+    need(0 < int(match[1], 16) < SECPK1_N, "invalid-agent-key")
+    return match[1].decode("ascii")
 
 
 class Signer:
@@ -250,7 +264,8 @@ class Signer:
         self.command = command
         self.env = env
 
-    def sign(self, typed, digest, action=None, *, end=None):
+    def sign(self, typed, digest, action, *, end=None):
+        check_agent_action(action)
         from eth_keys import keys
 
         if self.key:
@@ -276,6 +291,7 @@ class Signer:
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
                 start_new_session=True,
+                env={k: os.environ[k] for k in ("PATH", "HOME", "LANG") if k in os.environ},
                 bufsize=0,
             )
             output = bytearray()
@@ -330,7 +346,7 @@ class Signer:
         return {"r": f"0x{s.r:064x}", "s": f"0x{s.s:064x}", "v": s.v + 27}
 
 
-def envelope(signer, action, nonce, *, delegated=False, end=None):
+def envelope(signer, action, nonce, *, end=None):
     from eth_utils import keccak
 
     domain = {"name": "Exchange", "version": "1", "chainId": CHAIN, "verifyingContract": "0x" + "0" * 40}
@@ -350,60 +366,12 @@ def envelope(signer, action, nonce, *, delegated=False, end=None):
         + protocol._word(CHAIN)
         + bytes(32)
     )
-    if delegated:
-        check_agent_action(action)
-    kind = action["type"]
-    if kind == "registerAccount":
-        fields = [
-            ("upsideChain", "string"),
-            ("address", "address"),
-            ("marketDeployerId", "uint32"),
-            ("nonce", "uint64"),
-        ]
-        primary = "RegisterAccount"
-        message = dict(action)
-        message.pop("type")
-        message["nonce"] = nonce
-        sh = keccak(
-            keccak(
-                text="RegisterAccount(string upsideChain,address address,uint32 marketDeployerId,uint64 nonce)"
-            )
-            + keccak(text="Testnet")
-            + protocol._word(int(signer.address, 16))
-            + protocol._word(1)
-            + protocol._word(nonce)
-        )
-    elif kind == "approveAgent":
-        fields = [
-            ("upsideChain", "string"),
-            ("agentAddress", "address"),
-            ("agentName", "string"),
-            ("validUntil", "uint64"),
-            ("nonce", "uint64"),
-        ]
-        primary = "ApproveAgent"
-        message = dict(action)
-        message.pop("type")
-        message["nonce"] = nonce
-        sh = keccak(
-            keccak(text=protocol.APPROVE_TYPE)
-            + keccak(text="Testnet")
-            + protocol._word(int(action["agentAddress"], 16))
-            + keccak(text=action["agentName"])
-            + protocol._word(action["validUntil"])
-            + protocol._word(nonce)
-        )
-    else:
-        need(
-            kind in {"enrollUserToMarketDeployer", "arenaRegister", "arenaTestFunds", "arenaSettings"}
-            or delegated,
-            "unsigned-operation",
-        )
-        primary = "Agent"
-        fields = [("source", "string"), ("actionHash", "bytes32")]
-        ah = keccak(canonical(action) + nonce.to_bytes(8, "big"))
-        message = {"source": "b", "actionHash": "0x" + ah.hex()}
-        sh = keccak(keccak(text="Agent(string source,bytes32 actionHash)") + keccak(text="b") + ah)
+    check_agent_action(action)
+    primary = "Agent"
+    fields = [("source", "string"), ("actionHash", "bytes32")]
+    ah = keccak(canonical(action) + nonce.to_bytes(8, "big"))
+    message = {"source": "b", "actionHash": "0x" + ah.hex()}
+    sh = keccak(keccak(text="Agent(string source,bytes32 actionHash)") + keccak(text="b") + ah)
     typed = {
         "types": {"EIP712Domain": dt, primary: [{"name": n, "type": t} for n, t in fields]},
         "primaryType": primary,

@@ -4,7 +4,7 @@ Use this reference to place, cancel and reconcile orders for an Arena participan
 
 ## Launcher commands
 
-Run from the repo root with `ARENA="$PWD/skills/upside-arena/scripts/arena.py"`. Each row gives the arguments for `python3 "$ARENA"`. `--env dev` is the default.
+Run from the repo root with `ARENA="$PWD/skills/upside-arena/scripts/arena.py"`. For every trading preview append `--passphrase-file "$HOME/.private/arena.pass"` or the approved agent `--wallet-command` path. Each row gives the base arguments for `python3 "$ARENA"`. `--env dev` is the default.
 
 | Goal | Arguments | Result |
 |---|---|---|
@@ -32,8 +32,8 @@ The `action --json` preview shows raw wire values. Verify units and risk paramet
 For example, preview a position stop or a leverage change after verifying the contract and position. Replace the illustrative values before previewing.
 
 ```bash
-python3 "$ARENA" action --name Luna --json '{"type":"tpSl","a":1,"positionSide":0,"isPositionTpsl":true,"slPrice":"80000","slLimitPrice":"80000","slOrderType":1,"slTriggerType":0}'
-python3 "$ARENA" action --name Luna --json '{"type":"updateLeverage","a":1,"leverage":3}'
+python3 "$ARENA" action --name Luna --passphrase-file "$HOME/.private/arena.pass" --json '{"type":"tpSl","a":1,"positionSide":0,"isPositionTpsl":true,"slPrice":"80000","slLimitPrice":"80000","slOrderType":1,"slTriggerType":0}'
+python3 "$ARENA" action --name Luna --passphrase-file "$HOME/.private/arena.pass" --json '{"type":"updateLeverage","a":1,"leverage":3}'
 ```
 
 Preview without `--execute`, show the owner the exact action and its display units, then run the returned command unchanged after approval. Each command uses a single-use local preview valid for ten minutes. Changes invalidate the checksum. After an uncertain result, check orders, fills or settings before previewing again and obtaining fresh approval. New order legs without a client ID receive one in the preview. Each ID is sent at most once across direct and raw orders for the same profile. A reused ID stops the entire batch before submission. A modify or cancel references an existing ID without consuming another placement ID. Reconcile an uncertain send before deciding on any replacement.
@@ -44,9 +44,13 @@ The gateway enforces campaign rules. Inspect all batch statuses separately and c
 
 Arena profiles under the same local user share nonce allocation per environment, chain and signer, including custom state directories. Coordinate nonce use separately with any other device or external client using that signer.
 
-The main wallet signs `approveAgent` and `arenaRegister`. Trading uses the registered delegated agent only. An expired or missing delegation stops submission. Verify the owner's trading instruction and current campaign rules before acting.
+Complete registration and agent authorization on the [Arena page](https://dev.upsidemax.xyz/arena). Save the page-issued agent key in a private 0600 file and [run import-agent](participation.md#local-import). Never paste keys into chat. The skill generates no private keys. Only the saved agent may sign. For expired or missing delegation, stop and return to the page for reauthorization. Never export an Arena key for generic examples.
 
-For a profile created by this skill, the launcher is the authorized client. It unlocks the saved agent wallet locally, verifies that the delegation is still bound to the registered main account and signs with that agent. For an expired delegation it stops with `agent-expired-review-required`. Preview [renewal](participation.md#renew-an-expired-agent) and continue after approval. The repository [order](../../../examples/05_place_order.py) and [cancel](../../../examples/06_cancel_order.py) examples use [common.py](../../../examples/common.py) and a separate `USER_PRIVATE_KEY` configuration. They default to Mainnet and cannot unlock Arena profiles. Never export a profile key to run them. A participant who trades with their own client instead must verify `UPSIDE_CHAIN_ID=9767` and `UPSIDE_BASE_URL=https://api-dev.upsidemax.xyz` there.
+## Safety checks
+
+- Each preview binds the current stage, data phase and stage version. If these change, check the receipt and request a new preview and approval. Do not replay a stale command. Execution rechecks phase and delegation after signing.
+- To open or change exposure, including leverage and mixed batches, the current phase must have a registered participant, confirmed funding and applied HP. The signup deadline alone does not disqualify an existing trader. Cancellations, orders whose every leg has `r: true`, and public reads do not require a ready registration. Signing still requires a live agent.
+- The launcher blocks fund movement (including protocol transfers), account operations, authorization changes and Arena writes before preview, signing and submission. These checks include nested actions. Cancellations and all-reduce-only orders reject extra fields, including child actions. Use ASCII field and action names. New trade types can pass the denylist, but new meanings and name collisions require review. Confirm the meaning of each action before using it. Never include credentials in raw JSON, even nested in an order.
 
 ## Read account scope
 

@@ -6,20 +6,65 @@ import signal
 from pathlib import Path
 import http.client
 import json
+import re
 import ssl
 import time
+import unicodedata
 import arena_protocol as protocol
 
 ENVIRONMENTS = {"dev": "api-dev.upsidemax.xyz"}
 CHAIN = 9767
 CAMPAIGN = "arena-s1"
 MAX_BYTES = 1_048_576
-# These owner operations use the dedicated entry and wallet flows.
+# Audited against api-docs/docs/exchange (account, agent, bridge, margin,
+# share-group and trading), the bundled API index and examples/eip712.py.
+# Deny non-trading families at every boundary. New trade types stay usable.
 OWNER_ACTIONS = {
-    "registerAccount", "approveAgent", "revokeAgent", "createSubAccount", "createVaultSubAccount",
-    "approveMmApplication", "rejectMmApplication", "enrollUserToMarketDeployer",
-    "arenaRegister", "arenaTestFunds", "arenaSettings",
+    "registerAccount", "approveAgent", "revokeAgent", "renewAgent", "createSubAccount",
+    "createVaultSubAccount", "approveMmApplication", "rejectMmApplication", "enrollUserToMarketDeployer",
+    "arenaRegistration", "arenaRegister", "arenaTestFunds", "arenaSettings", "arenaCall",
 }
+FUNDS_ACTIONS = {
+    "protocolTransfer", "requestWithdrawal", "withdraw", "usdSend", "lockCollateral",
+    "unlockCollateral", "lockIntoShareGroup", "unlockFromShareGroup", "transferBetweenDeployers",
+    "transferMdToShareGroup", "transferShareGroupToMd", "transferMasterToSub", "transferSubToMaster",
+    "transferSubToVault", "transferVaultToSub", "vaultDeposit", "vaultRedeem",
+    "lpDeposit", "lpWithdraw", "lpRefinance", "mmDeposit", "mmWithdraw", "mmTransferToLp",
+}
+FUNDS_NAMES = {kind.lower() for kind in FUNDS_ACTIONS}
+OWNER_NAMES = {kind.lower() for kind in OWNER_ACTIONS}
+FUNDS_WORDS = set("send vault lp mm lock unlock bridge redeem mint burn payout faucet refinance "
+                  "stake unstake funds airdrop cashout disburse remit".split())
+OWNER_WORDS = set("arena register registration enroll approve approval revoke renew renewal authorize "
+                  "authorization delegate delegation subaccount permission multisig".split())
+SENSITIVE = ("privatekey", "privkey", "mnemonic", "passphrase", "password", "passwd",
+             "secret", "seed", "recoveryphrase", "agentkey", "ownerkey", "apikey", "credential", "passcode", "signingkey", "accesstoken", "authtoken")
+
+
+def ascii_name(text, reason):
+    need(isinstance(text, str), reason)
+    value = unicodedata.normalize("NFKC", text)
+    need(value.isascii(), reason)
+    return value
+
+
+def normalized(text):
+    return re.sub("[^a-z0-9]", "", text.lower())
+
+
+def check_public_fields(obj):
+    stack = [obj]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, dict):
+            for key, value in item.items():
+                field = normalized(ascii_name(key, "sensitive-field-not-allowed"))
+                need(not any(word in field for word in SENSITIVE), "sensitive-field-not-allowed")
+                stack.append(value)
+        elif isinstance(item, list):
+            stack.extend(item)
+
+
 # Envelope capability only. Other actions omit sync.
 SYNC_ACTIONS = {"order", "modify", "cancel", "cancelByCloid", "cancelAll"}
 
@@ -40,32 +85,86 @@ def wire_object(text):
     except (json.JSONDecodeError, RecursionError):
         raise Rejected("invalid-wire-json") from None
     need(isinstance(obj, dict), "wire-object-required")
+    check_public_fields(obj)
     return obj
 
 
-def check_action(action):
-    need(isinstance(action, dict), "invalid-action")
-    kind = action.get("type")
-    need(isinstance(kind, str) and kind and kind.isprintable() and kind.strip() == kind, "invalid-action")
-    # The launcher has no main-wallet funds flow.
-    need(
-        not kind.startswith(("transfer", "withdraw"))
-        and kind not in {
-            "usdSend", "lockCollateral", "unlockCollateral", "vaultDeposit", "vaultRedeem",
-            "lockIntoShareGroup", "unlockFromShareGroup",
-            "lpDeposit", "lpWithdraw", "lpRefinance", "mmDeposit", "mmWithdraw", "mmTransferToLp",
-        },
-        "main-wallet-funds-not-supported",
-    )
+# Only registration-exempt exits have a closed field schema. A None leaf
+# accepts a scalar, a one-item list describes each array member.
+EXIT_FIELDS = {
+    "cancel": {"cancels": [{"a": None, "o": None}]},
+    "cancelByCloid": {"cancels": [{"a": None, "cloid": None}]},
+    "cancelAll": {"a": None, "contracts": [None]},
+    "cancelConditional": {"oid": None},
+    "cancelTpSl": {"a": None, "positionSide": None},
+}
+REDUCING_LEG = dict.fromkeys("a b p s r c builderAddress builderFee tpPrice tpLimitPrice tpSize "
+                            "tpTriggerType tpOrderType slPrice slLimitPrice slSize slTriggerType slOrderType".split())
+REDUCING_LEG["t"] = {
+    "market": {}, "limit": {"tif": None},
+    "trigger": dict.fromkeys(("triggerPx", "isMarket", "tpsl", "triggerPriceType")),
+}
+
+
+def exit_schema(action):
+    if action["type"] == "order":
+        legs = action.get("orders")
+        if isinstance(legs, list) and legs and all(isinstance(x, dict) and x.get("r") is True for x in legs):
+            return {"grouping": None, "orders": [REDUCING_LEG]}
+    return EXIT_FIELDS.get(action["type"])
+
+
+def check_exit(value, schema):
+    # Recursion is bounded by the fixed schema, independent of input depth.
+    error = "unexpected-exit-field"
+    if schema is None:
+        need(not isinstance(value, (dict, list)), error)
+    elif isinstance(schema, list):
+        need(isinstance(value, list), error)
+        for item in value:
+            check_exit(item, schema[0])
+    else:
+        need(isinstance(value, dict) and value.keys() <= schema.keys(), error)
+        for key, item in value.items():
+            check_exit(item, schema[key])
+
+
+def _check_action_node(action):
+    kind = ascii_name(action.get("type"), "invalid-action")
+    name = normalized(kind)
+    need(name and kind.isprintable() and kind.strip() == kind, "invalid-action")
+    # Split camelCase, acronym runs and separators before checking short words.
+    words = {w.lower() for w in re.findall(r"[A-Z]+(?=[A-Z][a-z]|[^A-Za-z]|$)|[A-Z]?[a-z]+", kind)}
+    need(name not in FUNDS_NAMES and not words & FUNDS_WORDS
+         and not any(word in name for word in ("transfer", "withdraw", "deposit", "cashout", "airdrop")),
+         "main-wallet-funds-not-supported")
+    need(name not in OWNER_NAMES and not words & OWNER_WORDS
+         and not any(word in name for word in ("multisig", "subaccount", "authoriz", "delegat")),
+         "unsigned-agent-action-required")
+    need(not {"upsideChain", "action", "nonce", "signature", "sync"}.intersection(action),
+         "unsigned-agent-action-required")
+    schema = exit_schema(action)
+    if schema is not None:
+        check_exit(action, {"type": None, **schema})
 
 
 def check_agent_action(action):
-    check_action(action)
-    need(
-        action["type"] not in OWNER_ACTIONS
-        and not {"upsideChain", "action", "nonce", "signature", "sync", "privateKey"}.intersection(action),
-        "unsigned-agent-action-required",
-    )
+    check_public_fields(action)
+    stack = [(action, True)]
+    while stack:
+        item, required = stack.pop()
+        if required:
+            need(isinstance(item, dict) and "type" in item, "invalid-action")
+        if isinstance(item, dict):
+            if "type" in item:
+                _check_action_node(item)
+            for key, child in item.items():
+                if key in ("action", "actions"):
+                    stack.extend((entry, True) for entry in (child if isinstance(child, list) else [child]))
+                else:
+                    stack.append((child, False))
+        elif isinstance(item, list):
+            stack.extend((entry, False) for entry in item)
 
 
 def profile_root(env):
@@ -109,9 +208,6 @@ class GatewayError(Rejected):
                 reason = "arena-unavailable"
             else:
                 reason = "read-unavailable"
-        elif route == "entry":
-            reason = "entry-rate-limited"
-        self.initial_read = False
         self.route = route
         if status == 403 and route == "info":
             reason = "read-access-denied"
@@ -176,7 +272,7 @@ class Wire:
     def _call(self, route, body):
         need(route in ("info", "exchange"), "route-not-allowed")
         if route == "exchange":
-            check_action(body.get("action"))
+            check_agent_action(body.get("action"))
         else:
             need(isinstance(body.get("type"), str) and body["type"], "invalid-info-type")
         left = self.end - time.monotonic()
@@ -257,50 +353,3 @@ class Wire:
                     "response-binding-mismatch",
                 )
         return data
-
-
-def join_confirmation(a, phase):
-    """Public checksum for the reviewed options, never proof of owner identity."""
-    options = [
-        CAMPAIGN,
-        a.env,
-        phase,
-        a.name,
-        a.chat_lines,
-        a.agent_minutes,
-        str(profile_path(a).resolve()),
-        a.address,
-        a.agent_address,
-        a.wallet_command,
-        a.env_file,
-        a.passphrase_file,
-    ]
-    return hashlib.sha256(canonical(options)).hexdigest()[:20]
-
-
-def settings_confirmation(a):
-    options = [
-        "arenaSettings",
-        CAMPAIGN,
-        a.env,
-        a.phase,
-        a.name,
-        a.chat_lines,
-        str(profile_path(a).resolve()),
-        a.passphrase_file,
-    ]
-    return hashlib.sha256(canonical(options)).hexdigest()[:20]
-
-
-def check_execution(a):
-    if a.command == "settings" and a.confirm is not None:
-        need(a.execute and a.confirm == settings_confirmation(a), "settings-confirmation-mismatch")
-    elif a.command == "join" and a.confirm is not None:
-        need(a.execute and a.confirm == join_confirmation(a, a.phase), "entry-confirmation-mismatch")
-    else:
-        import sys
-
-        need(
-            sys.stdin.isatty() and sys.stderr.isatty(),
-            "prepare-non-interactive" if a.command == "join" else "settings-preview-required",
-        )

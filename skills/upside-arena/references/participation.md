@@ -1,72 +1,33 @@
-# Participation and local recovery
+# Use a page-authorized Arena agent
 
-Run from the repo root with `ARENA="$PWD/skills/upside-arena/scripts/arena.py"`. Arena runs on Dev (Testnet 9767). `--env dev` is the default and the only accepted value.
+## Registration and test funds
 
-## Account options
+Send the user to the [Dev Arena page](https://dev.upsidemax.xyz/arena). They complete registration, claim any applicable test funds and authorize their agent wallet there. The user obtains the agent private key directly from the page. The Arena skill never generates private keys, signs as the owner, enrolls users, claims funds or changes delegation. For voice preferences use the page.
 
-**Agent-run entry.** Run `prepare --env dev` in the current agent. Omit the name and reactions unless supplied. This reuses the saved profile when unambiguous, or proposes a new name and reactions on. A closed stage stops before profile lookup. Preserve the returned name and preference across edits, permission requests and retries.
+**Never paste private keys or passphrases into chat.** Never ask for their contents, read them with a tool, put them in command arguments, export them to the environment, or log them. Use the bundled launcher with paths only. Do not substitute generic onboarding or demo scripts.
 
-Show only `prompt`. The agent runs the returned `executeCommand` after approval of this exact card. The `--confirm` checksum validates the preview options and cannot verify consent. Never put secrets in arguments or chat. A first-time user needs no password, private key, file path or separate setup step.
+## Local import
 
-A new dedicated profile stores an encrypted wallet under `~/.local/share/upside-arena/dev/<name hash>/` and a random unlock file under `~/.config/upside-arena/unlock/`. The profile’s `unlock.json` identifies that file. Both directories are private (0700) and files are owner-only (0600). Processes under the same OS account can unlock the wallet. Keep separate private backups of both locations and reuse the same profile. Never use an ephemeral sandbox for a new wallet.
+On a trusted persistent POSIX host, have the user privately save two separate regular files outside the repository, owned by their OS user and mode 0600 from creation. No links, including symlinks in parent directories. Use the physical absolute path. The agent file contains exactly one line in the form `ARENA_AGENT_KEY=0x<64 hexadecimal digits>`. No quotes, comments, extra keys, shell syntax or owner key. The passphrase file contains a strong unique passphrase on one line (at least 12 characters). Keep the passphrase separate from the profile and back it up privately.
 
-For a previously password-protected profile or an explicit local import, use `--passphrase-file "$LOCAL_PASSWORD_FILE"` with an existing, owner-only (0600), single-line file of at least 12 characters. Ask only for the path if missing. Let the launcher read it privately. Never inspect the contents or change the protection of an existing wallet. An approved external adapter needs no passphrase file.
-
-**Existing signer.** Obtain only the confirmed public main address and the path to the owner's dedicated local file. First check `identity` and `receipt`. A registered main has kind USER, isAgent false and a positive accountId. A fresh owned address can be registered during join. An existing claim or registration is read-only.
+Run from the repository root after the user approves access to these paths. Luna is a local profile label. Omitting `--name` at import selects `default`.
 
 ```bash
-python3 "$ARENA" identity --env dev --address "$OWNER_ADDRESS"
-python3 "$ARENA" receipt --env dev --address "$OWNER_ADDRESS"
-python3 "$ARENA" prepare --env dev --name 'Luna' --chat-lines --address "$OWNER_ADDRESS" --env-file "$LOCAL_ARENA_ENV" --passphrase-file "$LOCAL_PASSWORD_FILE"
+ARENA="$PWD/skills/upside-arena/scripts/arena.py"
+python3 "$ARENA" import-agent --name Luna --env-file "$HOME/.private/arena.env" --passphrase-file "$HOME/.private/arena.pass"
+python3 "$ARENA" binding --name Luna
+python3 "$ARENA" receipt --name Luna
+python3 "$ARENA" hp --name Luna
 ```
 
-The owner configures LOCAL_ARENA_ENV locally. It must be a regular owner-only file (0600), with plain assignments for ARENA_OWNER_KEY and optionally ARENA_AGENT_KEY, 64 hex digits each with optional 0x prefix. No quotes or export syntax. This source stays plaintext. Never inspect or share it. If no agent is supplied the client creates one. An optional `--agent-address` checks a supplied agent.
+The launcher checks the agent with `accountByAddress`, resolves its master ID with `addressByAccount`, verifies both addresses and reads `arenaRegistration` for the current phase. Stage, data phase and revision must remain consistent across the receipt and the final phase read. Only a registered participant with confirmed funding and applied HP initialization can import. For incomplete state, finish the process on the page and wait for funding and HP. An expired agent can appear unbound. Reauthorize on the page and import the authorized agent under a fresh name. Stop on unsupported reads, mismatched identities or unknown status.
 
-**Owner-managed adapter.** Use only an existing trusted absolute executable path and both approved public addresses.
+The profile stores public metadata including the owner address and an agent secret encrypted with scrypt and AES-GCM. Import sends no exchange action. The launcher leaves the source files untouched. Once the profile and recovery backup are verified, the user can remove their plaintext key file themselves. Supply the same `--passphrase-file` path on each [trade preview](orders.md#launcher-commands). Read-only queries use the saved owner without unlocking the agent.
 
-```bash
-python3 "$ARENA" prepare --env dev --name 'Luna' --chat-lines --address "$OWNER_ADDRESS" --agent-address "$AGENT_ADDRESS" --wallet-command "$LOCAL_WALLET_ADAPTER"
-```
+## External agent adapter
 
-The adapter receives a JSON object on stdin with method eth_signTypedData_v4, address, typedData, environment, gatewayOrigin and unsignedActionPreview. It returns a JSON object with a 65-byte hex signature through stdout. The client verifies the recovered address. Keep the pipe private. Adapter users maintain their own backups.
+For a page-authorized agent already held by a trusted local signer, use `import-agent --name Luna --agent-address "$AGENT_ADDRESS"` instead. This saves public metadata only. Pass `--wallet-command /absolute/path/to/adapter` on each trade preview. The executable receives public intent and typed data on stdin and returns a JSON object with a 65-byte hex signature in `signature`. The recovered signer must be the saved agent. Never configure a main wallet adapter.
 
-**Registration signing.** The launcher uses the SDK path. Sign `arenaRegister` with the main wallet in the Exchange v1 domain on chain 9767 with the zero verifying contract. The Agent message uses source `b` and hashes the complete canonical action followed by the eight-byte big-endian nonce. The envelope omits `signatureChainId`. An external adapter must sign the supplied typed data unchanged. On a domain mismatch stop and check the adapter. Never retry against a different chain or host.
+## Legacy profiles
 
-**Public address only.** Use identity, receipt, score or hp. Stop before prepare. A public address cannot sign.
-
-## What gets submitted
-
-| Stage | Action and saved identifier | Readback |
-|---|---|---|
-| test | arenaTestFunds · requestId · targetAddress equals mainAddress | testFunds.claims[] with matching requestId and targetAddress, state accepted and fundingState confirmed |
-| formal | arenaRegister · registrationId · mainAddress, name, agentAddress | registration with matching registrationId and participantAddress, state registered, fundingState confirmed, hpInitState applied |
-
-Both send campaignId arena-s1 and the approved chatLines value. Before formal entry the client checks all prior test deliveries, main and sub-account balances, frozen funds, cross and isolated collateral and portfolio groups across joined markets. Any nonzero bucket, incomplete evidence or changed family stops entry. The server decides final eligibility. Never move funds to meet these checks.
-
-The client reuses an existing valid binding or requests 15 minutes of trading access in the `arena-client` slot. To request an hour, add `--agent-minutes 60` to `prepare` and show the updated card. Only positive whole minutes are accepted. A different agent in the slot blocks approval. Keep the profile for the next round and confirm each round separately.
-
-## Renew an expired agent
-
-1. Run `observe` for the saved profile. For public checks use `binding --address "$OWNER_ADDRESS" --agent-address "$AGENT_ADDRESS"` in the same environment. A live agent must match the main account. An expired address may return `isAgent=false` and `validUntil=0` from `accountByAddress`. Look up the exact address in `POST /info` with `{"type":"userAgents","accountId":"1234"}` using the real main account ID. Only a retained matching slot establishes the old expiry.
-2. For an expired local profile run `python3 "$ARENA" renew --env dev --name 'Luna' --agent-minutes 60` with the chosen duration. Include the original `--state-dir` and `--passphrase-file` if applicable. Show `data.prompt` and wait for “1. Renew” or “2. Cancel”. Only after approval run `data.executeCommand` in this agent.
-3. Expect `data.state=verified` and the new `validUntilMs`. This submits only an owner-signed `approveAgent`. For a lost reply check `binding` again. Never resend or remove a send marker. Stop if the slot was removed, replaced or cannot be verified. External adapters must renew the same named address through their original approved client.
-
-## Settings
-
-For a saved local vault with a matching accepted test claim or registered formal entry, read phase first. Use the current active stage and the requested preference. Example for a formal round:
-
-```bash
-python3 "$ARENA" settings --env dev --phase formal --name 'Luna' --no-chat-lines
-```
-
-Run the offline preview internally. For an existing protected wallet include its configured `--passphrase-file`. After explicit approval of the requested change, run the returned `executeCommand` in the same agent. Do not ask twice if the request already specifies the approved profile and preference. Use `--chat-lines` for on. Report applied only with the returned matching settingsId, state applied and requested boolean. The original entry receipt records the initial preference. A subsequent `arenaRegistration` read can show the current setting. Compare the latest `chatLines` with the last applied settings receipt. A mismatch with the saved entry choice alone does not prove an error. Silence in CHAT LOG proves nothing about the current setting. External wallet users need their own settings-capable client.
-
-## Recovery
-
-- Public reads and previews use Python 3.9.2+ and the standard library. Writes need macOS/Linux and the [signing packages](../scripts/requirements.txt). Missing packages trigger a dedicated local virtual environment on the first authorized execution. For an offline preview use `python3 "$ARENA" plan --env dev`.
-- Only `entry-rate-limited` permits repeating an entry. This requires HTTP 429 with `ACTIVITY_RATE_LIMIT` and a valid retryAfterMs. Wait at least that many milliseconds, then retry the approved join command once in this agent without changing options. The client checks the receipt and current eligibility again, keeps the original business ID and action, and signs with a fresh nonce. If a receipt exists it only observes.
-- For `read-rate-limited`, wait the indicated retryAfterMs before repeating a read. If no delay was provided, stop and report the request ID. Never replay a write because a follow-up read was limited.
-- On timeout, interruption or an uncertain entry, use `python3 "$ARENA" observe --env dev --phase formal --name 'Luna'` with the original environment, name, phase and optional `--state-dir`. Without local state use receipt with the original public address and compare the exact ID. Never regenerate IDs or delete send markers to retry.
-- If an account or agent setup receipt is uncertain, check identity for the saved public addresses. A missing entry does not prove setup failed. Keep the run directory. Do not create a second profile.
-- On an uncertain settings response, preserve the settings ID in the local settings record and request verification. Do not infer success from registration or replay a change.
-- For mismatched addresses, wrong environment, a conflicting name or missing keys, stop and restore the original profile. For rate limits respect retryAfterMs. For an unavailable gateway report the request ID and wait. Do not reroute to a different host.
+A legacy profile may contain owner and agent keys. The launcher refuses to unlock, overwrite or delete it. The user should privately back up the whole profile under `~/.local/share/upside-arena/dev/<profile-id>/` (or the selected `--state-dir`) and the corresponding unlock file under `~/.config/upside-arena/unlock/` if present, or their separate passphrase. The profile ID is the first 24 lowercase hex digits of SHA-256 of the UTF-8 profile name. Verify recovery before manually removing only that old profile and its dedicated unlock file. Preserve shared nonce directories. Complete registration on the page and use a fresh profile name for import. Never export an old owner key into the agent file.
