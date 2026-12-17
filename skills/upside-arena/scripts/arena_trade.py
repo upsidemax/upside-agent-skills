@@ -384,7 +384,7 @@ def outcome(code, body, kind):
 PREVIEW_MS = 600_000
 
 
-def issue_preview(vault, digest):
+def issue_preview(vault, digest, phase):
     with vault.lock():
         issued = now()
         for path in vault.path.glob("preview-*.json"):
@@ -392,23 +392,34 @@ def issue_preview(vault, digest):
                 if issued - vault.load(path.name)["issuedMs"] >= PREVIEW_MS:
                     vault.consume_preview(path.name)
         token = secrets.token_hex(16)
-        vault.save(f"preview-{token}.json", {"digest": digest, "issuedMs": issued})
+        vault.save(f"preview-{token}.json", {"digest": digest, "issuedMs": issued, "phase": phase})
         return token
 
 
-def consume_preview(vault, token, digest):
+def consume_preview(vault, token, digest, phase):
     """Under the profile lock, durably consume before unlocking or signing."""
     need(re.fullmatch("[0-9a-f]{32}", token), "trade-confirmation-mismatch")
     name = f"preview-{token}.json"
     need(vault.has(name), "trade-preview-missing-or-used")
     record = vault.load(name)
+    need(record.get("phase") == phase, "phase-changed-repreview")
     need(record["digest"] == digest, "trade-confirmation-mismatch")
     need(0 <= now() - record["issuedMs"] < PREVIEW_MS, "trade-preview-expired")
     vault.consume_preview(name)
 
 
-def trade(a, wire):
+def risk_increasing(action):
+    if action["type"] in {"cancel", "cancelAll", "cancelByCloid", "cancelConditional", "cancelTpSl"}:
+        return False
+    return not (action["type"] == "order" and action.get("orders")
+                and all(leg.get("r") is True for leg in action["orders"]))
+
+
+def trade(a, wire, phase):
     """Preview without --execute. Submit only the exact action that was previewed."""
+    from arena_import import check_phase, phase_key, require_registration
+
+    expected = phase_key(phase)
     vault, owner, agent = profile(a)
     account, expiry = authority(wire, owner, agent)
     if a.command == "order" and a.cloid is None:
@@ -416,6 +427,7 @@ def trade(a, wire):
         a.cloid = new_cloid()
     data, pair, action, text = build(a, wire, account)
     args = [sys.executable, str(Path(__file__).with_name("arena.py").resolve()), a.command]
+    check_agent_action(action)
     markers = order_markers(action)
     args += ["--env", a.env, "--name=" + a.name]
     if a.command == "action":
@@ -437,9 +449,11 @@ def trade(a, wire):
         if getattr(a, option):
             args += ["--" + option.replace("_", "-"), getattr(a, option)]
     checksum = hashlib.sha256(
-        canonical([CAMPAIGN, a.env, a.name, str(vault.path.resolve()), owner, agent, a.command, action, args[3:]])
+        canonical([CAMPAIGN, expected, a.env, a.name, str(vault.path.resolve()), owner, agent, a.command, action, args[3:]])
     ).hexdigest()
     summary = dict(
+        stage=expected[0],
+        stageVersion=str(expected[2]),
         mainAddress=owner,
         agentAddress=agent,
         agentValidUntilMs=expiry,
@@ -448,7 +462,7 @@ def trade(a, wire):
     if pair:
         summary.update(contract=pair["name"], contractId=pair["contractId"])
     if not a.execute:
-        token = issue_preview(vault, checksum)
+        token = issue_preview(vault, checksum, expected)
         return dict(
             summary,
             writes=0,
@@ -456,11 +470,14 @@ def trade(a, wire):
             executeCommand=shlex.join(args + ["--execute", "--confirm", token]),
         )
     with vault.lock():
-        consume_preview(vault, a.confirm, checksum)
+        consume_preview(vault, a.confirm, checksum, expected)
         # Check the entire batch under the same lock as direct orders, before signing.
         need(not any(vault.has(m) for m in markers), "order-already-sent-reconcile")
         from arena_wallet import envelope
 
+        if risk_increasing(action):
+            require_registration(wire, owner, phase)
+        check_phase(wire, expected)
         signer = agent_signer(a, vault, agent)
         nonce = vault.reserve_nonce(signer.address, now())
         request = envelope(signer, action, nonce, end=getattr(wire, "end", None))
@@ -468,6 +485,7 @@ def trade(a, wire):
             request["sync"] = True
         # A wallet prompt can outlive the delegation.
         authority(wire, owner, agent)
+        check_phase(wire, expected)
         digest = hashlib.sha256(canonical(action)).hexdigest()
         for marker in markers:
             vault.save(marker, {"nonce": nonce, "actionSHA256": digest})
@@ -495,5 +513,6 @@ def trade(a, wire):
     return result
 
 
-def run(a, wire):
-    return {"book": book, "orders": orders, "fills": fills}.get(a.command, trade)(a, wire)
+def run(a, wire, phase):
+    read = {"book": book, "orders": orders, "fills": fills}.get(a.command)
+    return read(a, wire) if read else trade(a, wire, phase)

@@ -22,22 +22,38 @@ from arena_api import CAMPAIGN, CHAIN, ENVIRONMENTS, Rejected, canonical, check_
 
 
 def private_read(path, limit=65536):
+    def checked(s):
+        need(
+            stat.S_ISREG(s.st_mode) and s.st_uid == os.getuid() and s.st_nlink == 1
+            and stat.S_IMODE(s.st_mode) == 0o600 and s.st_size <= limit,
+            "unsafe-local-file",
+        )
+        return s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns
+
     path = Path(path)
-    s = path.lstat()
-    need(
-        stat.S_ISREG(s.st_mode)
-        and s.st_uid == os.getuid()
-        and s.st_nlink == 1
-        and stat.S_IMODE(s.st_mode) == 0o600,
-        "unsafe-local-file",
-    )
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
-    with os.fdopen(fd, "rb") as f:
-        t = os.fstat(f.fileno())
-        need((s.st_dev, s.st_ino) == (t.st_dev, t.st_ino) and t.st_size <= limit, "local-file-changed")
-        data = f.read(limit + 1)
-        need(len(data) <= limit, "local-file-too-large")
-        return data
+    need(path.name and ".." not in path.parts, "unsafe-local-file")
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    directory = os.open(path.anchor or ".", flags | os.O_DIRECTORY)
+    try:
+        for part in path.parent.parts:
+            if part == path.anchor:
+                continue
+            child = os.open(part, flags | os.O_DIRECTORY, dir_fd=directory)
+            os.close(directory)
+            directory = child
+        before = checked(os.stat(path.name, dir_fd=directory, follow_symlinks=False))
+        fd = os.open(path.name, flags, dir_fd=directory)
+        with os.fdopen(fd, "rb") as f:
+            need(checked(os.fstat(fd)) == before, "local-file-changed")
+            data = f.read(limit + 1)
+            need(len(data) == before[2] and checked(os.fstat(fd)) == before, "local-file-changed")
+            need(checked(os.stat(path.name, dir_fd=directory, follow_symlinks=False)) == before,
+                 "local-file-changed")
+            return data
+    except OSError:
+        raise Rejected("unsafe-local-file") from None
+    finally:
+        os.close(directory)
 
 
 @contextmanager
@@ -248,7 +264,8 @@ class Signer:
         self.command = command
         self.env = env
 
-    def sign(self, typed, digest, action=None, *, end=None):
+    def sign(self, typed, digest, action, *, end=None):
+        check_agent_action(action)
         from eth_keys import keys
 
         if self.key:
@@ -274,6 +291,7 @@ class Signer:
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
                 start_new_session=True,
+                env={k: os.environ[k] for k in ("PATH", "HOME", "LANG") if k in os.environ},
                 bufsize=0,
             )
             output = bytearray()

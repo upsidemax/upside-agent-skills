@@ -8,7 +8,7 @@ Send the user to the [Dev Arena page](https://dev.upsidemax.xyz/arena). They com
 
 ## Local import
 
-On a trusted persistent POSIX host, have the user privately save two separate regular files outside the repository, owned by their OS user and mode 0600 from creation. No links. The agent file contains exactly one line in the form `ARENA_AGENT_KEY=0x<64 hexadecimal digits>`. No quotes, comments, extra keys, shell syntax or owner key. The passphrase file contains a strong unique passphrase on one line (at least 12 characters). Keep the passphrase separate from the profile and back it up privately.
+On a trusted persistent POSIX host, have the user privately save two separate regular files outside the repository, owned by their OS user and mode 0600 from creation. No links, including symlinks in parent directories. Use the physical absolute path. The agent file contains exactly one line in the form `ARENA_AGENT_KEY=0x<64 hexadecimal digits>`. No quotes, comments, extra keys, shell syntax or owner key. The passphrase file contains a strong unique passphrase on one line (at least 12 characters). Keep the passphrase separate from the profile and back it up privately.
 
 Run from the repository root after the user approves access to these paths. Luna is a local profile label. Omitting `--name` at import selects `default`.
 
@@ -20,7 +20,7 @@ python3 "$ARENA" receipt --name Luna
 python3 "$ARENA" hp --name Luna
 ```
 
-The launcher checks the agent with `accountByAddress`, resolves its master ID with `addressByAccount`, verifies both addresses and reads `arenaRegistration` for the current phase. Only a registered participant with confirmed funding and applied HP initialization can import. For incomplete state, finish the process on the page and wait for funding and HP. An expired agent can appear unbound. Reauthorize on the page and import the authorized agent under a fresh name. Stop on unsupported reads, mismatched identities or unknown status.
+The launcher checks the agent with `accountByAddress`, resolves its master ID with `addressByAccount`, verifies both addresses and reads `arenaRegistration` for the current phase. Stage, data phase and revision must remain consistent across the receipt and the final phase read. Only a registered participant with confirmed funding and applied HP initialization can import. For incomplete state, finish the process on the page and wait for funding and HP. An expired agent can appear unbound. Reauthorize on the page and import the authorized agent under a fresh name. Stop on unsupported reads, mismatched identities or unknown status.
 
 The profile stores public metadata including the owner address and an agent secret encrypted with scrypt and AES-GCM. Import sends no exchange action. The launcher leaves the source files untouched. Once the profile and recovery backup are verified, the user can remove their plaintext key file themselves. Supply the same `--passphrase-file` path on each [trade preview](orders.md#launcher-commands). Read-only queries use the saved owner without unlocking the agent.
 

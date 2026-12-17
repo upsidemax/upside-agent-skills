@@ -26,6 +26,36 @@ def resolve_owner(query, agent):
     return owner, account
 
 
+def phase_key(phase):
+    version = phase.get("stageVersion")
+    view = phase.get("view", {})
+    need(isinstance(phase.get("stage"), str) and version is not None
+         and view.get("revision") == version, "phase-changed-repreview")
+    return [phase["stage"], phase.get("dataPhase"), _uint(version)]
+
+
+def check_phase(wire, expected):
+    current = wire.query("arenaPhase", campaignId=CAMPAIGN)
+    need(phase_key(current) == expected, "phase-changed-repreview")
+    return current
+
+
+def require_registration(wire, owner, phase):
+    stage, partition, version = phase_key(phase)
+    need(stage in ("test", "formal") and partition == stage and phase.get("view", {}).get("dataState") == "ready",
+         "complete-registration-on-page")
+    receipt = wire.query("arenaRegistration", campaignId=CAMPAIGN, phase=stage, user=owner)
+    need(receipt.get("view", {}).get("revision") == str(version), "phase-changed-repreview")
+    row = receipt.get("registration")
+    need(
+        receipt.get("view", {}).get("dataState") == "ready"
+        and isinstance(row, dict) and row.get("state") == "registered"
+        and row.get("fundingState") == "confirmed" and row.get("hpInitState") == "applied",
+        "complete-registration-on-page",
+    )
+    need(_address(row.get("participantAddress")) == owner, "registration-owner-mismatch")
+
+
 def import_agent(a, wire):
     secret = password = None
     if a.env_file:
@@ -35,24 +65,15 @@ def import_agent(a, wire):
     else:
         agent = a.agent_address
     phase = wire.query("arenaPhase", campaignId=CAMPAIGN)
-    stage = phase.get("stage")
-    need(stage in ("test", "formal") and phase.get("view", {}).get("dataState") == "ready",
-         "complete-registration-on-page")
+    expected = phase_key(phase)
     owner, account = resolve_owner(wire.query, agent)
-    receipt = wire.query("arenaRegistration", campaignId=CAMPAIGN, phase=stage, user=owner)
-    row = receipt.get("registration")
-    need(
-        receipt.get("view", {}).get("dataState") == "ready"
-        and isinstance(row, dict) and row.get("state") == "registered"
-        and row.get("fundingState") == "confirmed" and row.get("hpInitState") == "applied",
-        "complete-registration-on-page",
-    )
-    need(_address(row.get("participantAddress")) == owner, "registration-owner-mismatch")
+    require_registration(wire, owner, phase)
     # Check again after the receipt read, which can outlive the delegation.
     proof = binding(wire.query, owner, agent)
     need(proof["state"] != "expired", "agent-expired-review-required")
     need(proof["state"] == "verified" and proof["accountId"] == str(account), "agent-unbound-review-required")
-    profile = dict(env=a.env, name=a.name, owner=owner, agent=agent, phase=stage)
+    check_phase(wire, expected)
+    profile = dict(env=a.env, name=a.name, owner=owner, agent=agent, phase=expected[0])
     vault = Vault(profile_path(a))
     with vault.lock():
         vault.check_version()

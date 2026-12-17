@@ -79,10 +79,10 @@ Use the [order and modification formats](../upside-trading/references/place-orde
 
 1. **Check the trade.** Read the book, account and open orders. Verify the requested contract, fees, exposure and risk limits. Use display units for `order` and `modify`. For a market order supply `--market` and a buy ceiling or sell floor in `--price`. Limit TIFs are `gtc`, `ioc`, `fok` and `alo`. A modified size is the new total including fills.
 2. **Preview.** Run `order`, `modify`, `cancel` or `action` without `--execute`. For batches, triggers, cancel-all, TP/SL or settings, pass one unsigned action in raw wire units via `action --json`. Use `info --json` for other Dev reads. See [examples and checks](references/orders.md#launcher-commands).
-3. **Confirm.** Show the owner the preview, including each leg in display units, the profile, Dev network, applicable fees, and any trigger or leverage changes. Get approval before running the returned `data.executeCommand` unchanged. A sign-up alone never authorizes trading.
+3. **Confirm.** Show the owner the preview, including the saved owner and agent addresses, current stage, each leg in display units, the profile, Dev network, applicable fees, and any trigger or leverage changes. Get approval before running the returned `data.executeCommand` unchanged. A sign-up alone never authorizes trading.
 4. **Reconcile.** Inspect each status and any business error. An acknowledgement alone proves neither a fill nor a cancel. Check `orders`, `fills` or the affected setting. Keep each client ID. Never resend after an uncertain result or switch to the main wallet.
 
-For `agent-expired-review-required`, return to the page for reauthorization and import again.
+For `phase-changed-repreview`, recheck the current receipt and start a fresh preview. See [safety checks](references/orders.md#safety-checks) for cancellations and reduce-only orders. For `agent-expired-review-required`, return to the page for reauthorization and import again.
 
 ## Spectator shortcuts
 

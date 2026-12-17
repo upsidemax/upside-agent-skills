@@ -21,7 +21,7 @@ import arena_wallet
 from eip712 import eip712_digest
 from eth_keys import keys
 
-READY = {"dataState": "ready"}
+READY = {"dataState": "ready", "revision": "1"}
 CONTRACTS = [
     dict(
         contractId=number,
@@ -70,6 +70,7 @@ class FakeGateway:
             return dict(
                 q,
                 stage=self.stage,
+                stageVersion="1",
                 dataPhase=self.stage,
                 rulesReady=True,
                 registration={"open": self.available},
@@ -149,7 +150,7 @@ class FakeGateway:
 class ArenaTests(unittest.TestCase):
     def setUp(self):
         self.gateway = FakeGateway()
-        self.temp = tempfile.TemporaryDirectory()
+        self.temp = tempfile.TemporaryDirectory(dir=Path(tempfile.gettempdir()).resolve())
         self.addCleanup(self.temp.cleanup)
         home = patch.dict(os.environ, HOME=self.temp.name)
         home.start()
@@ -265,7 +266,7 @@ class ArenaTests(unittest.TestCase):
                 self.assertRegex(order[key], r"^[1-9][0-9]*$")
         self.assertEqual(requests["cancelByCloid"]["cancels"][0]["cloid"], ids[0])
         for kind in arena_api.OWNER_ACTIONS:
-            with self.assertRaisesRegex(arena.Rejected, "unsigned-agent-action-required"):
+            with self.assertRaises(arena.Rejected):
                 arena_wallet.envelope(None, {"type": kind}, 1)
 
     def trade(self, command, *extra):
@@ -481,7 +482,7 @@ class ArenaTests(unittest.TestCase):
         signer = arena_wallet.Signer(address=OWNER, command=str(adapter), env="dev")
         start = time.monotonic()
         with self.assertRaisesRegex(arena.Rejected, "wallet-signing-timeout"):
-            signer.sign({}, bytes(32), {"data": "x" * 1048576}, end=start + 0.2)
+            signer.sign({}, bytes(32), {"type": "order", "data": "x" * 1048576}, end=start + 0.2)
         self.assertLess(time.monotonic() - start, 1.5)
 
     def test_default_profile_agent_places_reads_and_cancels_an_order(self):
@@ -1035,3 +1036,208 @@ class ArenaTests(unittest.TestCase):
         with patch.object(self.gateway, "query", side_effect=expire), self.assertRaisesRegex(arena.Rejected, "agent-expired"):
             self.import_agent()
         self.assertFalse(self.state.exists())
+
+    def test_card_and_result_bindings(self):
+        wire = arena_api.Wire("dev")
+        for kind, fields, key, good, bad in [
+            (
+                "arenaAgentCard",
+                dict(phase="formal", participantAddress=OWNER),
+                "identity",
+                {"participantAddress": OWNER},
+                {"participantAddress": "0x" + "2" * 40},
+            ),
+            (
+                "arenaResult",
+                dict(settlementPoint=1, board="pnl", resultVersion="1"),
+                "resultVersion",
+                "1",
+                "2",
+            ),
+        ]:
+            data = dict(fields, campaignId=arena_api.CAMPAIGN)
+            data.pop("participantAddress", None)
+            with patch.object(wire, "call", return_value=(200, data)):
+                data[key] = good
+                self.assertEqual(wire.query(kind, **fields), data)
+                data[key] = bad
+                with self.assertRaisesRegex(arena.Rejected, "response-binding-mismatch"):
+                    wire.query(kind, **fields)
+                data.pop(key)
+                with self.assertRaisesRegex(arena.Rejected, "response-binding-mismatch"):
+                    wire.query(kind, **fields)
+
+    def test_non_trading_actions_stop_before_preview_signing_and_transport(self):
+        self.import_agent()
+        local = arena_wallet.Signer("11" * 32)
+        adapter = arena_wallet.Signer(address=self.gateway.agent, command="/unused", env="dev")
+        blocked = arena_api.FUNDS_ACTIONS | arena_api.OWNER_ACTIONS | {
+            "PrOtOcOl_Transfer", "newVaultOp", "lpClaim", "burnTokens", "agentRenewal",
+            "adminLock", "requestSend", "bridgeIn", "topUpDeposit", "arenaPhaseTransition",
+        }
+        with patch("arena_wallet.subprocess.Popen") as spawn, patch.object(
+            keys.PrivateKey, "sign_msg_hash"
+        ) as sign, patch("arena_api.http.client.HTTPSConnection") as connect:
+            for kind in sorted(blocked):
+                action = {"type": kind}
+                with self.subTest(kind=kind):
+                    with self.assertRaises(arena.Rejected):
+                        self.trade("action", "--json", json.dumps(action))
+                    for signer in (local, adapter):
+                        with self.assertRaises(arena.Rejected):
+                            arena_wallet.envelope(signer, action, 1)
+                        with self.assertRaises(arena.Rejected):
+                            signer.sign({}, bytes(32), action)
+                    with self.assertRaises(arena.Rejected):
+                        arena_api.Wire("dev").call("exchange", {"action": action})
+            sign.assert_not_called()
+            spawn.assert_not_called()
+            connect.assert_not_called()
+        self.assertFalse(self.gateway.writes)
+        self.assertFalse(list(self.state.glob("preview-*")))
+        self.run_prepared(self.trade("action", "--json", '{"type":"futureAgentAction"}'))
+
+    def test_sensitive_nested_fields_never_reach_output(self):
+        self.import_agent()
+        for field in ("PRIVATE_key", "mnemonic", "password", "passPhrase", "walletSecret", "seedPhrase"):
+            raw = json.dumps({"type": "cancelAll", "nested": [{"child": {field: "DO_NOT_PRINT"}}]})
+            for cmd in (["action", "--name", self.name, "--state-dir", str(self.state)], ["info"]):
+                with patch("sys.argv", ["arena.py", *cmd, "--json", raw]), patch("builtins.print") as out:
+                    self.assertEqual(arena.main(), 1)
+                    self.assertEqual(json.loads(out.call_args.args[0])["reason"], "sensitive-field-not-allowed")
+                    self.assertNotIn("DO_NOT_PRINT", str(out.call_args_list))
+        self.assertFalse(self.gateway.writes)
+
+    def test_import_phase_and_receipt_version_must_match(self):
+        g = self.gateway
+        query = g.query
+        for change in ("stage", "revision", "dataPhase"):
+            g.stage = "test"
+
+            def switched(kind, **fields):
+                row = query(kind, **fields)
+                if kind == "arenaRegistration":
+                    if change == "revision":
+                        row["view"] = dict(READY, revision="2")
+                    else:
+                        g.stage = "formal"
+                if kind == "arenaPhase" and change == "dataPhase" and g.stage == "formal":
+                    row["stage"] = "test"
+                return row
+
+            with patch.object(g, "query", side_effect=switched), self.assertRaisesRegex(arena.Rejected, "phase-changed"):
+                self.import_agent()
+            self.assertFalse(self.state.exists())
+
+    def test_phase_change_and_revocation_invalidate_execution(self):
+        self.import_agent()
+        g = self.gateway
+        args = ("action", "--json", '{"type":"updateLeverage","a":1,"leverage":3}')
+        preview = self.trade(*args)
+        g.stage = "formal"
+        with self.assertRaisesRegex(arena.Rejected, "phase-changed"):
+            self.run_prepared(preview)
+        preview = self.trade(*args)
+        with patch.object(g, "agent", None), self.assertRaisesRegex(arena.Rejected, "agent-unbound"):
+            self.run_prepared(preview)
+        self.assertFalse(g.writes)
+
+    def test_current_eligibility_and_safe_exits(self):
+        self.import_agent()
+        g = self.gateway
+        g.stage = "formal"
+        g.available = False
+        order = ("order", "--contract", "3", "--price", "100", "--size", "0.02", "--side", "buy")
+        with patch.object(g, "registration", None):
+            for args in (order, ("action", "--json", '{"type":"updateLeverage"}'),
+                         ("action", "--json", '{"type":"order","orders":[{"r":true},{"r":false}]}')):
+                with self.assertRaisesRegex(arena.Rejected, "complete-registration-on-page"):
+                    self.run_prepared(self.trade(*args))
+            self.assertFalse(g.writes)
+            self.run_prepared(self.trade("action", "--json", '{"type":"cancelAll"}'))
+            self.run_prepared(self.trade("cancel", "--contract", "3", "--oid", "33"))
+            self.run_prepared(self.trade(*order, "--reduce-only"))
+            self.trade("orders")
+            self.assertEqual(g.writes, ["cancelAll", "cancel", "order"])
+        self.run_prepared(self.trade(*order))
+        self.assertEqual(g.writes.count("order"), 2)
+
+    def test_adapter_phase_switch_stops_send_and_filters_environment(self):
+        self.import_agent()
+        args = self.args("action", "--json", '{"type":"cancelAll"}', "--wallet-command", "/unused")
+        preview = arena.run(args)["data"]
+
+        def switch(signer, typed, digest, action, **kwargs):
+            self.assertEqual(signer.command, "/unused")
+            self.gateway.stage = "formal"
+            return {}
+
+        with patch.object(arena_wallet.Signer, "sign", switch), self.assertRaisesRegex(arena.Rejected, "phase-changed"):
+            self.run_prepared(preview)
+        self.assertFalse(self.gateway.writes)
+        adapter = arena_wallet.Signer(address=self.gateway.agent, command="/unused", env="dev")
+        with patch.dict(os.environ, OTHER_SECRET="unused"), patch(
+            "arena_wallet.subprocess.Popen", side_effect=OSError
+        ) as spawn, self.assertRaises(OSError):
+            adapter.sign({}, bytes(32), {"type": "cancelAll"})
+        self.assertLessEqual(set(spawn.call_args.kwargs["env"]), {"PATH", "HOME", "LANG"})
+
+    def test_private_file_races_and_symlink_parent(self):
+        folder = self.source.parent
+        link = folder / "alias"
+        link.symlink_to(folder, target_is_directory=True)
+        with self.assertRaises(arena.Rejected):
+            arena_wallet.private_read(link / self.source.name)
+        real_open = os.open
+        for mutation in ("mode", "link", "fifo", "replace"):
+            path = folder / mutation
+            path.write_text("mock")
+            path.chmod(0o600)
+
+            def swap(name, flags, *args, **kwargs):
+                if name == path.name:
+                    self.assertTrue(flags & os.O_NONBLOCK and flags & os.O_NOFOLLOW)
+                    if mutation == "mode":
+                        path.chmod(0o644)
+                    elif mutation == "link":
+                        os.link(path, folder / "second")
+                    else:
+                        path.rename(folder / (mutation + ".old"))
+                        if mutation == "fifo":
+                            os.mkfifo(path, mode=0o600)
+                        else:
+                            path.write_text("mock")
+                            path.chmod(0o600)
+                return real_open(name, flags, *args, **kwargs)
+
+            with patch("os.open", side_effect=swap), self.assertRaises(arena.Rejected):
+                arena_wallet.private_read(path)
+
+    def test_private_file_post_read_recheck(self):
+        real_stat = os.fstat
+        calls = 0
+
+        def changed(fd):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                self.password.chmod(0o644)
+            return real_stat(fd)
+
+        with patch("os.fstat", side_effect=changed), self.assertRaises(arena.Rejected):
+            arena_wallet.private_read(self.password)
+
+    def test_same_stage_new_revision_requires_new_preview(self):
+        self.import_agent()
+        preview = self.trade("action", "--json", '{"type":"cancelAll"}')
+        query = self.gateway.query
+
+        def changed(kind, **fields):
+            row = query(kind, **fields)
+            if kind == "arenaPhase":
+                row.update(stageVersion="2", view=dict(READY, revision="2"))
+            return row
+
+        with patch.object(self.gateway, "query", side_effect=changed), self.assertRaisesRegex(arena.Rejected, "phase-changed"):
+            self.run_prepared(preview)
+        self.assertFalse(self.gateway.writes)

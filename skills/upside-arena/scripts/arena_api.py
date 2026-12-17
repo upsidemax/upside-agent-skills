@@ -6,20 +6,56 @@ import signal
 from pathlib import Path
 import http.client
 import json
+import re
 import ssl
 import time
+import unicodedata
 import arena_protocol as protocol
 
 ENVIRONMENTS = {"dev": "api-dev.upsidemax.xyz"}
 CHAIN = 9767
 CAMPAIGN = "arena-s1"
 MAX_BYTES = 1_048_576
-# Owner operations are forbidden even via raw actions.
+# Audited against api-docs/docs/exchange (account, agent, bridge, margin,
+# share-group and trading), the bundled API index and examples/eip712.py.
+# Deny non-trading families at every boundary. New trade types stay usable.
 OWNER_ACTIONS = {
-    "registerAccount", "approveAgent", "revokeAgent", "createSubAccount", "createVaultSubAccount",
-    "approveMmApplication", "rejectMmApplication", "enrollUserToMarketDeployer",
-    "arenaRegister", "arenaTestFunds", "arenaSettings",
+    "registerAccount", "approveAgent", "revokeAgent", "renewAgent", "createSubAccount",
+    "createVaultSubAccount", "approveMmApplication", "rejectMmApplication", "enrollUserToMarketDeployer",
+    "arenaRegistration", "arenaRegister", "arenaTestFunds", "arenaSettings", "arenaCall",
 }
+FUNDS_ACTIONS = {
+    "protocolTransfer", "requestWithdrawal", "withdraw", "usdSend", "lockCollateral",
+    "unlockCollateral", "lockIntoShareGroup", "unlockFromShareGroup", "transferBetweenDeployers",
+    "transferMdToShareGroup", "transferShareGroupToMd", "transferMasterToSub", "transferSubToMaster",
+    "transferSubToVault", "transferVaultToSub", "vaultDeposit", "vaultRedeem",
+    "lpDeposit", "lpWithdraw", "lpRefinance", "mmDeposit", "mmWithdraw", "mmTransferToLp",
+}
+FUNDS_WORDS = ("transfer", "withdraw", "send", "deposit", "vault", "lp", "mm", "lock",
+               "bridge", "redeem", "mint", "burn", "payout", "faucet", "refinance", "stake", "funds", "airdrop", "cashout", "disburse", "remit")
+OWNER_WORDS = ("arena", "register", "registration", "enroll", "approve", "revoke", "renew",
+               "authoriz", "delegat", "subaccount", "permission", "multisig")
+SENSITIVE = ("privatekey", "privkey", "mnemonic", "passphrase", "password", "passwd",
+             "secret", "seed", "recoveryphrase", "agentkey", "ownerkey", "apikey", "credential", "passcode", "signingkey", "accesstoken", "authtoken")
+
+
+def normalized(text):
+    return re.sub("[^a-z0-9]", "", unicodedata.normalize("NFKC", text).casefold())
+
+
+def check_public_fields(obj):
+    stack = [obj]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, dict):
+            for key, value in item.items():
+                field = normalized(key)
+                need(not any(word in field for word in SENSITIVE), "sensitive-field-not-allowed")
+                stack.append(value)
+        elif isinstance(item, list):
+            stack.extend(item)
+
+
 # Envelope capability only. Other actions omit sync.
 SYNC_ACTIONS = {"order", "modify", "cancel", "cancelByCloid", "cancelAll"}
 
@@ -40,6 +76,7 @@ def wire_object(text):
     except (json.JSONDecodeError, RecursionError):
         raise Rejected("invalid-wire-json") from None
     need(isinstance(obj, dict), "wire-object-required")
+    check_public_fields(obj)
     return obj
 
 
@@ -47,25 +84,19 @@ def check_action(action):
     need(isinstance(action, dict), "invalid-action")
     kind = action.get("type")
     need(isinstance(kind, str) and kind and kind.isprintable() and kind.strip() == kind, "invalid-action")
-    # The launcher has no main-wallet funds flow.
-    need(
-        not kind.startswith(("transfer", "withdraw"))
-        and kind not in {
-            "usdSend", "lockCollateral", "unlockCollateral", "vaultDeposit", "vaultRedeem",
-            "lockIntoShareGroup", "unlockFromShareGroup",
-            "lpDeposit", "lpWithdraw", "lpRefinance", "mmDeposit", "mmWithdraw", "mmTransferToLp",
-        },
-        "main-wallet-funds-not-supported",
-    )
+    check_public_fields(action)
+    name = normalized(kind)
+    need(name, "invalid-action")
+    need(kind not in FUNDS_ACTIONS and not any(word in name for word in FUNDS_WORDS),
+         "main-wallet-funds-not-supported")
+    need(kind not in OWNER_ACTIONS and not any(word in name for word in OWNER_WORDS),
+         "unsigned-agent-action-required")
 
 
 def check_agent_action(action):
     check_action(action)
-    need(
-        action["type"] not in OWNER_ACTIONS
-        and not {"upsideChain", "action", "nonce", "signature", "sync", "privateKey"}.intersection(action),
-        "unsigned-agent-action-required",
-    )
+    need(not {"upsideChain", "action", "nonce", "signature", "sync"}.intersection(action),
+         "unsigned-agent-action-required")
 
 
 def profile_root(env):

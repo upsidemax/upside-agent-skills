@@ -379,7 +379,7 @@ def online(a, wire, ctx):
             need(a.confirm, "trade-preview-required")
             need(os.name == "posix", "posix-required")
             ensure_dependencies()
-        return dict(ctx, data=arena_trade.run(a, wire))
+        return dict(ctx, data=arena_trade.run(a, wire, phase))
     return dict(ctx, data=public(a, wire, phase))
 
 
@@ -446,6 +446,8 @@ def main():
                 f"to private offline storage before manually removing them. Complete registration at {PAGE} "
                 "and use import-agent with a fresh profile name."
             )
+        elif reason == "phase-changed-repreview":
+            error["next"] = "Arena phase or revision changed. Check the current receipt and restart import or preview again."
         elif reason == "complete-registration-on-page":
             error["next"] = f"Please complete registration on the Arena page first: {PAGE}. Wait for funds and HP initialization."
         elif reason in ("agent-expired-review-required", "agent-unbound-review-required"):
