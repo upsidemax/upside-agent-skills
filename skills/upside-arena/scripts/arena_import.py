@@ -28,9 +28,8 @@ def resolve_owner(query, agent):
 
 def phase_key(phase):
     version = phase.get("stageVersion")
-    view = phase.get("view", {})
-    need(isinstance(phase.get("stage"), str) and version is not None
-         and view.get("revision") == version, "phase-changed-repreview")
+    # Display revisions can advance independently within a campaign stage.
+    need(isinstance(phase.get("stage"), str) and version is not None, "phase-changed-repreview")
     return [phase["stage"], phase.get("dataPhase"), _uint(version)]
 
 
@@ -41,11 +40,10 @@ def check_phase(wire, expected):
 
 
 def require_registration(wire, owner, phase):
-    stage, partition, version = phase_key(phase)
+    stage, partition, _ = phase_key(phase)
     need(stage in ("test", "formal") and partition == stage and phase.get("view", {}).get("dataState") == "ready",
          "complete-registration-on-page")
     receipt = wire.query("arenaRegistration", campaignId=CAMPAIGN, phase=stage, user=owner)
-    need(receipt.get("view", {}).get("revision") == str(version), "phase-changed-repreview")
     row = receipt.get("registration")
     need(
         receipt.get("view", {}).get("dataState") == "ready"
