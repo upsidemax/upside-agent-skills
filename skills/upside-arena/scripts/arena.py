@@ -475,7 +475,7 @@ def main():
                 "and use import-agent with a fresh profile name."
             )
         elif reason == "phase-changed-repreview":
-            error["next"] = "Arena phase or revision changed. Check the current receipt and restart import or preview again."
+            error["next"] = "Arena stage, data phase or stage version changed. Check the current receipt and restart import or preview again."
         elif reason == "complete-registration-on-page":
             error["next"] = f"Please complete registration on the Arena page first: {PAGE}. Wait for funds and HP initialization."
         elif reason in ("agent-expired-review-required", "agent-unbound-review-required"):
