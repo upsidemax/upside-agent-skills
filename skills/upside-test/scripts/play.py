@@ -7,7 +7,7 @@ self-contained flow end-to-end and prints a friendly, plain-language summary.
 Output is written for a person trying the product, not a debug log.
 
 Targets Devnet (https://api-dev.upsidemax.xyz, chainId 9767) by default. Set
-UPSIDE_BASE_URL=https://upsidemax.xyz to run it on Mainnet (real funds). The
+UPSIDE_BASE_URL=https://api.upsidemax.xyz to run it on Mainnet (real funds). The
 other skills and examples default to Mainnet; this launcher alone defaults to
 Devnet. Registration needs an invitation code (UPSIDE_INVITE_CODE) on Mainnet; a
 new account starts with a zero balance and must be funded before it can trade.
@@ -79,6 +79,11 @@ if BASE_URL == DEVNET_BASE_URL and not SESSION.exists():
         if legacy.exists():
             SESSION = legacy
             break
+# Reuse a Mainnet wallet saved before the API moved to api.upsidemax.xyz.
+if _HOST == "api.upsidemax.xyz" and not SESSION.exists():
+    legacy = Path.home() / ".upside_test.upsidemax.xyz.json"
+    if legacy.exists():
+        SESSION = legacy
 MD = 1  # market deployer used for trading
 
 
@@ -308,7 +313,7 @@ _MENU = [
 def cmd_menu():
     sess = load_session()
     print("=" * 62)
-    environment = {"upsidemax.xyz": "Mainnet — real funds", "api-dev.upsidemax.xyz": "Devnet"}.get(_HOST, _HOST)
+    environment = {"api.upsidemax.xyz": "Mainnet — real funds", "api-dev.upsidemax.xyz": "Devnet"}.get(_HOST, _HOST)
     print(f"UpsideMAX — Test Drive   ({environment})")
     print("=" * 62)
     print("A decentralized perpetual-futures exchange — try the whole flow in single")

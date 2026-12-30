@@ -22,10 +22,11 @@ from urllib.parse import urlsplit
 from eth_utils import keccak
 
 # ── domain (must match the server of the environment you send to) ──
-MAINNET_CHAIN_ID = 9788   # https://upsidemax.xyz
+MAINNET_CHAIN_ID = 9788   # https://api.upsidemax.xyz
 DEVNET_CHAIN_ID = 9767    # https://api-dev.upsidemax.xyz
 _CHAIN_IDS_BY_HOST = {
-    "upsidemax.xyz": MAINNET_CHAIN_ID,
+    "api.upsidemax.xyz": MAINNET_CHAIN_ID,
+    "upsidemax.xyz": MAINNET_CHAIN_ID,  # Legacy Mainnet configurations.
     "api-dev.upsidemax.xyz": DEVNET_CHAIN_ID,
     "dev.upsidemax.xyz": DEVNET_CHAIN_ID,  # Legacy Devnet configurations.
 }
@@ -122,7 +123,8 @@ def _typed_hash(action, nonce, chain_id):
 def chain_id_for(base_url: str) -> int:
     """Chain id of the environment ``base_url`` points at.
 
-    Mainnet (upsidemax.xyz) → 9788, Devnet (api-dev.upsidemax.xyz) → 9767. Any other
+    Mainnet (api.upsidemax.xyz) → 9788, Devnet (api-dev.upsidemax.xyz) → 9767; the
+    web-app hosts (upsidemax.xyz, dev.upsidemax.xyz) map the same way. Any other
     host is refused: pass the chain id explicitly (UPSIDE_CHAIN_ID) instead of
     guessing, because a signature over the wrong chain id is rejected (401).
     """

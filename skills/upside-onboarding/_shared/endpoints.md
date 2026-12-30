@@ -3,9 +3,9 @@
 ## Mainnet (default)
 
 ```
-REST:  https://upsidemax.xyz/exchange
-REST:  https://upsidemax.xyz/info
-WS:    wss://upsidemax.xyz/ws
+REST:  https://api.upsidemax.xyz/exchange
+REST:  https://api.upsidemax.xyz/info
+WS:    wss://api.upsidemax.xyz/ws
 EIP-712 chainId: 9788
 ```
 
@@ -35,7 +35,7 @@ Connection: close
 ## Reachability check
 
 ```bash
-curl -s -m 5 -X POST https://upsidemax.xyz/info \
+curl -s -m 5 -X POST https://api.upsidemax.xyz/info \
   -H 'Content-Type: application/json' \
   -d '{"type":"marketState","asset":"1"}'
 ```

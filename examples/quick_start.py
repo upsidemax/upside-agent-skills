@@ -2,7 +2,7 @@
 """
 quick_start.py — end-to-end demo of the full trading lifecycle.
 
-Targets Mainnet (https://upsidemax.xyz) by default — real funds. Set
+Targets Mainnet (https://api.upsidemax.xyz) by default — real funds. Set
 UPSIDE_BASE_URL=https://api-dev.upsidemax.xyz to run it on Devnet.
 
 Flow:
