@@ -37,7 +37,11 @@ class ApiTests(unittest.TestCase):
                 for path in ("/info", "/exchange"):
                     common._post(path, {}, base=url)
                     self.assertEqual(post.call_args.args[0], api + path)
-        self.assertEqual(eip712.chain_id_for("https://upsidemax.xyz"), 9788)
+        for url in ("https://upsidemax.xyz", "https://api.upsidemax.xyz"):
+            self.assertEqual(eip712.chain_id_for(url), 9788)
+            with patch("common.requests.post") as post:
+                common._post("/info", {}, base=url)
+                self.assertEqual(post.call_args.args[0], "https://api.upsidemax.xyz/info")
         with self.assertRaises(ValueError):
             eip712.chain_id_for(old + ".invalid")
         self.assertEqual(common.api_url(old + ".invalid"), old + ".invalid")
@@ -53,12 +57,27 @@ class ApiTests(unittest.TestCase):
                     launcher = importlib.import_module("play")
                     network = sys.modules["common"]
                     if settings.get("UPSIDE_BASE_URL") == "https://upsidemax.xyz":
-                        self.assertEqual(launcher.SESSION.name, ".upside_test.upsidemax.xyz.json")
-                        self.assertEqual((network.CHAIN_ID, launcher.WS_URL), (9788, "wss://upsidemax.xyz/ws"))
+                        self.assertEqual(launcher.SESSION.name, ".upside_test.api.upsidemax.xyz.json")
+                        self.assertEqual(launcher.BASE_URL, "https://api.upsidemax.xyz")
+                        self.assertEqual((network.CHAIN_ID, launcher.WS_URL), (9788, "wss://api.upsidemax.xyz/ws"))
+                        self.assertTrue(network._is_mainnet())
                     else:
                         self.assertEqual(launcher.SESSION, previous)
                         self.assertEqual(launcher.BASE_URL, api)
                         self.assertEqual((network.CHAIN_ID, launcher.WS_URL), (9767, "wss://api-dev.upsidemax.xyz/ws"))
+
+    def test_mainnet_reuses_session_saved_under_web_host(self):
+        with tempfile.TemporaryDirectory() as home:
+            previous = Path(home) / ".upside_test.upsidemax.xyz.json"
+            previous.touch()
+            for base in ("https://upsidemax.xyz", "https://api.upsidemax.xyz"):
+                with patch.dict(os.environ, {"UPSIDE_BASE_URL": base, "HOME": home}, clear=True), \
+                        patch.dict(sys.modules):
+                    for module in ("common", "play"):
+                        sys.modules.pop(module, None)
+                    launcher = importlib.import_module("play")
+                    self.assertEqual(launcher.SESSION, previous)
+                    self.assertEqual(launcher.BASE_URL, "https://api.upsidemax.xyz")
 
     def test_typed_schemas(self):
         # Compare with eth-account's independent EIP-712 encoder.

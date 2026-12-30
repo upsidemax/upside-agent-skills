@@ -15,10 +15,10 @@ If any import fails:
 
 ## 2. Endpoint reachable
 
-Default is Mainnet (`https://upsidemax.xyz`, real funds); Devnet is `https://api-dev.upsidemax.xyz`. Tell the user which one you are about to use.
+Default is Mainnet (`https://api.upsidemax.xyz`, real funds); Devnet is `https://api-dev.upsidemax.xyz`. Tell the user which one you are about to use.
 
 ```bash
-curl -s -m 5 -X POST https://upsidemax.xyz/info \
+curl -s -m 5 -X POST https://api.upsidemax.xyz/info \
   -H 'Content-Type: application/json' \
   -d '{"type":"marketState","asset":"1"}'
 ```
@@ -35,7 +35,7 @@ Failure modes:
 Once network is up, check that at least contractId=1 exists:
 
 ```bash
-curl -s -X POST https://upsidemax.xyz/info \
+curl -s -X POST https://api.upsidemax.xyz/info \
   -H 'Content-Type: application/json' \
   -d '{"type":"marketState","asset":"1"}' | grep -q '"asset":"1"' && echo "contract 1 exists"
 ```

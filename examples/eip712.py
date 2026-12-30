@@ -22,10 +22,11 @@ from urllib.parse import urlsplit
 from eth_utils import keccak
 
 # ── domain (must match the server of the environment you send to) ──
-MAINNET_CHAIN_ID = 9788   # https://upsidemax.xyz
+MAINNET_CHAIN_ID = 9788   # https://api.upsidemax.xyz
 DEVNET_CHAIN_ID = 9767    # https://api-dev.upsidemax.xyz
 _CHAIN_IDS_BY_HOST = {
-    "upsidemax.xyz": MAINNET_CHAIN_ID,
+    "api.upsidemax.xyz": MAINNET_CHAIN_ID,
+    "upsidemax.xyz": MAINNET_CHAIN_ID,  # Legacy Mainnet configurations.
     "api-dev.upsidemax.xyz": DEVNET_CHAIN_ID,
     "dev.upsidemax.xyz": DEVNET_CHAIN_ID,  # Legacy Devnet configurations.
 }

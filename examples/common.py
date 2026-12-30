@@ -73,16 +73,24 @@ def _env(key, default=None):
 
 # Mainnet by default. For Devnet set UPSIDE_BASE_URL=https://api-dev.upsidemax.xyz
 # (the WebSocket URL and chain id follow it unless set explicitly).
-MAINNET_BASE_URL = "https://upsidemax.xyz"
+MAINNET_BASE_URL = "https://api.upsidemax.xyz"
 DEVNET_BASE_URL = "https://api-dev.upsidemax.xyz"
 
 
+# Web-app hosts that older settings used as API base URLs -> the API host.
+_API_HOSTS = {
+    "upsidemax.xyz": "api.upsidemax.xyz",
+    "api.upsidemax.xyz": "api.upsidemax.xyz",
+    "dev.upsidemax.xyz": "api-dev.upsidemax.xyz",
+    "api-dev.upsidemax.xyz": "api-dev.upsidemax.xyz",
+}
+
+
 def api_url(url):
-    """Route legacy Devnet settings to the API without changing custom hosts."""
+    """Route legacy web-app settings to the API host without changing custom hosts."""
     parts = urlsplit(url)
-    if parts.netloc.lower().removesuffix(":443") in ("dev.upsidemax.xyz", "api-dev.upsidemax.xyz"):
-        return parts._replace(netloc="api-dev.upsidemax.xyz").geturl()
-    return url
+    host = _API_HOSTS.get(parts.netloc.lower().removesuffix(":443"))
+    return parts._replace(netloc=host).geturl() if host else url
 
 
 BASE_URL = api_url(_env("UPSIDE_BASE_URL", MAINNET_BASE_URL).rstrip("/"))
@@ -398,7 +406,7 @@ def save_wallet(pk, account_id=None):
 
 
 def _is_mainnet(base=None):
-    return (base or BASE_URL).split("://", 1)[-1].split("/", 1)[0] == "upsidemax.xyz"
+    return urlsplit(api_url((base or BASE_URL).rstrip("/"))).netloc == "api.upsidemax.xyz"
 
 
 def funding_hint(base=None):

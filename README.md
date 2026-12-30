@@ -65,12 +65,12 @@ Devnet: contact the UpsideMAX team for Devnet funds.
 
 | env | REST base | WS base | EIP-712 chainId | invitation code required? |
 |---|---|---|---|---|
-| **Mainnet (default)** | `https://upsidemax.xyz` | `wss://upsidemax.xyz/ws` | `9788` | yes |
+| **Mainnet (default)** | `https://api.upsidemax.xyz` | `wss://api.upsidemax.xyz/ws` | `9788` | yes |
 | Devnet | `https://api-dev.upsidemax.xyz` | `wss://api-dev.upsidemax.xyz/ws` | `9767` | no |
 
-Use `api-dev.upsidemax.xyz` for Devnet HTTP and WebSocket requests. The gateway counts programmatic requests to the website (`dev.upsidemax.xyz`) against the UI rate limit.
+Use `api.upsidemax.xyz` (Mainnet) and `api-dev.upsidemax.xyz` (Devnet) for HTTP and WebSocket requests. `upsidemax.xyz` and `dev.upsidemax.xyz` are the web apps; the gateway counts programmatic requests to them against the UI rate limit.
 
-> On Mainnet set your invitation code with `export UPSIDE_INVITE_CODE='your-code'` before registering (request one from the UpsideMAX team). To use Devnet, `export UPSIDE_BASE_URL=https://api-dev.upsidemax.xyz`; the WebSocket URL and chain ID follow it. The one-command test drive (`upside-test`) is the exception: it runs on Devnet by default — `export UPSIDE_BASE_URL=https://upsidemax.xyz` to run it on Mainnet. Mainnet is real funds — see [SECURITY.md](SECURITY.md).
+> On Mainnet set your invitation code with `export UPSIDE_INVITE_CODE='your-code'` before registering (request one from the UpsideMAX team). To use Devnet, `export UPSIDE_BASE_URL=https://api-dev.upsidemax.xyz`; the WebSocket URL and chain ID follow it. The one-command test drive (`upside-test`) is the exception: it runs on Devnet by default — `export UPSIDE_BASE_URL=https://api.upsidemax.xyz` to run it on Mainnet. Mainnet is real funds — see [SECURITY.md](SECURITY.md).
 
 ## Three common mistakes to avoid
 

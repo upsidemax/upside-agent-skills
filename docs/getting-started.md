@@ -20,7 +20,7 @@ Signing uses **EIP-712** with secp256k1 (same primitives as Ethereum), domain `{
 
 | Environment | Endpoint | chainId | |
 |---|---|---|---|
-| **Mainnet** (default) | `https://upsidemax.xyz` | `9788` | real funds |
+| **Mainnet** (default) | `https://api.upsidemax.xyz` | `9788` | real funds |
 | Devnet | `https://api-dev.upsidemax.xyz` | `9767` | testing — set `UPSIDE_BASE_URL` |
 
 Registration needs an invitation code on Mainnet only. A new account starts with a zero balance and must be funded before it can trade.
@@ -102,7 +102,7 @@ python3 examples/01_register.py
 
 Output:
 ```
-→ POST https://upsidemax.xyz/exchange
+→ POST https://api.upsidemax.xyz/exchange
   address:     0xbc441092113fc1ccb2a6197f095c11e730070fed
   private key: saved to …/.env (USER_PRIVATE_KEY)
 

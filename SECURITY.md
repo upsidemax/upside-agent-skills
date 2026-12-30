@@ -6,7 +6,7 @@ For Arena registration, test funds and agent authorization, direct users to the 
 
 ## Mainnet holds real funds
 
-The skills and examples target **Mainnet** (`https://upsidemax.xyz`) by default.
+The skills and examples target **Mainnet** (`https://api.upsidemax.xyz`) by default.
 A Mainnet key controls real funds, so:
 
 - **Keys stay local.** Scripts save generated keys to the gitignored `.env`

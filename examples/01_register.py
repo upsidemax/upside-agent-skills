@@ -2,7 +2,7 @@
 """
 01_register.py — generate a fresh wallet and register it.
 
-Targets Mainnet (https://upsidemax.xyz) by default; set
+Targets Mainnet (https://api.upsidemax.xyz) by default; set
 UPSIDE_BASE_URL=https://api-dev.upsidemax.xyz for Devnet. Registration needs an
 invitation code (UPSIDE_INVITE_CODE) on Mainnet only.
 
