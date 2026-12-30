@@ -42,6 +42,9 @@ class ApiTests(unittest.TestCase):
             with patch("common.requests.post") as post:
                 common._post("/info", {}, base=url)
                 self.assertEqual(post.call_args.args[0], "https://api.upsidemax.xyz/info")
+        for base in ("https://upsidemax.xyz", "https://api.upsidemax.xyz/", "api.upsidemax.xyz"):
+            self.assertTrue(common._is_mainnet(base))
+        self.assertFalse(common._is_mainnet(api))
         with self.assertRaises(ValueError):
             eip712.chain_id_for(old + ".invalid")
         self.assertEqual(common.api_url(old + ".invalid"), old + ".invalid")

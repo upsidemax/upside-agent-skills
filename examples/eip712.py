@@ -123,7 +123,8 @@ def _typed_hash(action, nonce, chain_id):
 def chain_id_for(base_url: str) -> int:
     """Chain id of the environment ``base_url`` points at.
 
-    Mainnet (upsidemax.xyz) → 9788, Devnet (api-dev.upsidemax.xyz) → 9767. Any other
+    Mainnet (api.upsidemax.xyz) → 9788, Devnet (api-dev.upsidemax.xyz) → 9767; the
+    web-app hosts (upsidemax.xyz, dev.upsidemax.xyz) map the same way. Any other
     host is refused: pass the chain id explicitly (UPSIDE_CHAIN_ID) instead of
     guessing, because a signature over the wrong chain id is rejected (401).
     """

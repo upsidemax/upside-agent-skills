@@ -406,7 +406,8 @@ def save_wallet(pk, account_id=None):
 
 
 def _is_mainnet(base=None):
-    return urlsplit(api_url((base or BASE_URL).rstrip("/"))).netloc == "api.upsidemax.xyz"
+    host = (base or BASE_URL).split("://", 1)[-1].split("/", 1)[0].lower().removesuffix(":443")
+    return _API_HOSTS.get(host) == "api.upsidemax.xyz"
 
 
 def funding_hint(base=None):
