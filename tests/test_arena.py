@@ -1213,26 +1213,64 @@ class ArenaTests(unittest.TestCase):
                     self.assertNotIn("DO_NOT_PRINT", str(out.call_args_list))
         self.assertFalse(self.gateway.writes)
 
-    def test_import_phase_and_receipt_version_must_match(self):
+    def test_import_rechecks_each_stage_key_field_after_receipt(self):
         g = self.gateway
         query = g.query
-        for change in ("stage", "revision", "dataPhase"):
-            g.stage = "test"
+        for field, value in (("stage", "formal"), ("stageVersion", "2"), ("dataPhase", "formal")):
+            receipt_read = False
 
             def switched(kind, **fields):
+                nonlocal receipt_read
                 row = query(kind, **fields)
                 if kind == "arenaRegistration":
-                    if change == "revision":
-                        row["view"] = dict(READY, revision="2")
-                    else:
-                        g.stage = "formal"
-                if kind == "arenaPhase" and change == "dataPhase" and g.stage == "formal":
-                    row["stage"] = "test"
+                    receipt_read = True
+                if kind == "arenaPhase" and receipt_read:
+                    row[field] = value
                 return row
 
-            with patch.object(g, "query", side_effect=switched), self.assertRaisesRegex(arena.Rejected, "phase-changed"):
-                self.import_agent()
-            self.assertFalse(self.state.exists())
+            with self.subTest(field=field), patch.object(g, "query", side_effect=switched):
+                with self.assertRaisesRegex(arena.Rejected, "phase-changed"):
+                    self.import_agent()
+                self.assertTrue(receipt_read)
+                self.assertFalse(self.state.exists())
+
+    def test_receipt_revision_is_independent_of_stage_version(self):
+        g = self.gateway
+        query = g.query
+
+        def independent(kind, **fields):
+            row = query(kind, **fields)
+            if kind == "arenaRegistration":
+                row["view"] = dict(READY, revision="99")
+            return row
+
+        with patch.object(g, "query", side_effect=independent):
+            self.assertEqual(self.import_agent()["state"], "imported")
+        self.assertFalse(g.writes)
+
+    def test_display_revisions_can_advance_during_import_preview_and_order(self):
+        g = self.gateway
+        g.stage = "formal"
+        query = g.query
+        revision = 2
+
+        def advancing(kind, **fields):
+            nonlocal revision
+            row = query(kind, **fields)
+            if kind == "arenaPhase":
+                revision += 1
+                row.update(stageVersion="2", view=dict(READY, revision=str(revision), snapshotId="phase-2"))
+            if kind == "arenaRegistration":
+                row["view"] = dict(READY, revision="31")
+            return row
+
+        with patch.object(g, "query", side_effect=advancing):
+            self.assertEqual(self.import_agent()["state"], "imported")
+            preview = self.trade("order", "--contract", "3", "--price", "100", "--size", "0.02", "--side", "buy")
+            self.assertEqual((preview["stageVersion"], preview["writes"]), ("2", 0))
+            self.assertFalse(g.writes)
+            self.assertEqual(self.run_prepared(preview)["state"], "resting")
+            self.assertEqual(g.writes, ["order"])
 
     def test_phase_change_and_revocation_invalidate_execution(self):
         self.import_agent()
@@ -1332,7 +1370,7 @@ class ArenaTests(unittest.TestCase):
         with patch("os.fstat", side_effect=changed), self.assertRaises(arena.Rejected):
             arena_wallet.private_read(self.password)
 
-    def test_same_stage_new_revision_requires_new_preview(self):
+    def test_new_stage_version_requires_new_preview_even_with_stable_revision(self):
         self.import_agent()
         preview = self.trade("action", "--json", '{"type":"cancelAll"}')
         query = self.gateway.query
@@ -1340,7 +1378,7 @@ class ArenaTests(unittest.TestCase):
         def changed(kind, **fields):
             row = query(kind, **fields)
             if kind == "arenaPhase":
-                row.update(stageVersion="2", view=dict(READY, revision="2"))
+                row["stageVersion"] = "2"
             return row
 
         with patch.object(self.gateway, "query", side_effect=changed), self.assertRaisesRegex(arena.Rejected, "phase-changed"):
